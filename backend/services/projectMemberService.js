@@ -1,0 +1,158 @@
+const prisma = require('../db');
+const AppError = require('../utils/appError');
+const { formatProjectMember } = require('../utils/formatters');
+const {
+  assertProjectOwner,
+  assertProjectReadable,
+  getProjectOrThrow,
+} = require('../utils/authorization');
+const {
+  isGenericCandidateRole,
+  isOwnerProjectManager,
+} = require('../utils/projectMemberRoles');
+const ratingService = require('./ratingService');
+const { syncProjectMembers } = require('./projectMemberSyncService');
+const { notifyProjectMemberAdded } = require('./emailNotificationService');
+const logger = require('../utils/logger');
+
+async function getProjectMembers(projectId, user) {
+  const project = await getProjectOrThrow(projectId);
+  assertProjectReadable(project, user);
+
+  await syncProjectMembers(projectId);
+
+  const members = await prisma.projectMember.findMany({
+    where: { project_id: projectId },
+    include: { user: true },
+    orderBy: [{ role_in_project: 'asc' }, { id: 'asc' }],
+  });
+
+  const enriched = await Promise.all(
+    members.map(async (member) => {
+      const rating = await ratingService.calculateUserRating(member.user);
+      return formatProjectMember(member, rating);
+    }),
+  );
+
+  return enriched;
+}
+
+async function addProjectMember(projectId, data, user) {
+  const project = await getProjectOrThrow(projectId);
+  assertProjectOwner(project, user);
+
+  const memberUser = await prisma.user.findUnique({
+    where: { user_id: data.user_id },
+  });
+
+  if (!memberUser) {
+    throw new AppError('User not found', 404);
+  }
+
+  if (memberUser.user_id === project.owner_id) {
+    throw new AppError('Project owner is already a member of the project', 400);
+  }
+
+  if (isGenericCandidateRole(data.role_in_project)) {
+    const existingMembers = await prisma.projectMember.findMany({
+      where: {
+        project_id: projectId,
+        user_id: data.user_id,
+      },
+    });
+
+    const hasSpecificRole = existingMembers.some(
+      (member) => !isGenericCandidateRole(member.role_in_project),
+    );
+
+    if (hasSpecificRole) {
+      throw new AppError('User already has a project role', 409);
+    }
+  }
+
+  try {
+    const member = await prisma.projectMember.create({
+      data: {
+        project_id: projectId,
+        user_id: data.user_id,
+        role_in_project: data.role_in_project,
+      },
+      include: { user: true },
+    });
+
+    logger.action('project_member_added', {
+      project_id: projectId,
+      user_id: data.user_id,
+      role_in_project: data.role_in_project,
+    });
+
+    await notifyProjectMemberAdded({
+      memberUser: member.user,
+      project,
+      roleInProject: data.role_in_project,
+    });
+
+    const rating = await ratingService.calculateUserRating(member.user);
+    return formatProjectMember(member, rating);
+  } catch (err) {
+    if (err.code === 'P2002') {
+      throw new AppError('This user already has this role on the project', 409);
+    }
+
+    throw err;
+  }
+}
+
+async function removeProjectMember(projectId, memberId, user) {
+  const project = await getProjectOrThrow(projectId);
+  assertProjectOwner(project, user);
+
+  const member = await prisma.projectMember.findFirst({
+    where: {
+      id: Number(memberId),
+      project_id: projectId,
+    },
+  });
+
+  if (!member) {
+    throw new AppError('Project member not found', 404);
+  }
+
+  if (isOwnerProjectManager(member, project)) {
+    throw new AppError('Cannot remove the project owner from the team', 400);
+  }
+
+  await prisma.$transaction([
+    prisma.projectMemberDismissal.upsert({
+      where: {
+        project_id_user_id_role_in_project: {
+          project_id: projectId,
+          user_id: member.user_id,
+          role_in_project: member.role_in_project,
+        },
+      },
+      create: {
+        project_id: projectId,
+        user_id: member.user_id,
+        role_in_project: member.role_in_project,
+      },
+      update: {},
+    }),
+    prisma.projectMember.delete({
+      where: { id: member.id },
+    }),
+  ]);
+
+  logger.action('project_member_removed', {
+    project_id: projectId,
+    member_id: member.id,
+    user_id: member.user_id,
+    role_in_project: member.role_in_project,
+  });
+}
+
+module.exports = {
+  getProjectMembers,
+  addProjectMember,
+  removeProjectMember,
+};

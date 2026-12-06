@@ -1,0 +1,553 @@
+generator client {
+
+  provider = "prisma-client-js"
+
+}
+
+
+
+datasource db {
+
+  provider = "postgresql"
+
+}
+
+
+
+model User {
+
+  user_id            Int        @id @default(autoincrement())
+
+  name               String
+
+  email              String     @unique
+
+  password_hash      String?
+
+  oauth_provider     String?
+
+  oauth_provider_id  String?
+
+  role                 SystemRole @default(CANDIDATE)
+
+  avatar_url           String?
+
+  bio                  String?
+
+  github_username      String?
+
+  contact_phone        String?
+
+  contact_telegram     String?
+
+  contact_other        String?
+
+  email_verified       Boolean    @default(false)
+
+  onboarding_completed Boolean    @default(true)
+
+  created_at           DateTime   @default(now())
+
+  updated_at         DateTime   @updatedAt
+
+
+
+  applications              Application[]            @relation("CandidateApplications")
+
+  decidedApplications       Application[]            @relation("ApplicationDecisionMaker")
+
+  interviews                Interview[]              @relation("InterviewerInterviews")
+
+  ownedProjects             Project[]                @relation("ProjectOwner")
+
+  projectMembers            ProjectMember[]
+
+  projectMemberDismissals   ProjectMemberDismissal[]
+
+  emailTokens               EmailToken[]
+
+
+
+  @@unique([oauth_provider, oauth_provider_id])
+
+  @@index([role])
+
+  @@map("users")
+
+}
+
+
+
+model EmailToken {
+
+  token_id   Int            @id @default(autoincrement())
+
+  user_id    Int
+
+  type       EmailTokenType
+
+  token_hash String
+
+  expires_at DateTime
+
+  used_at    DateTime?
+
+  created_at DateTime       @default(now())
+
+
+
+  user User @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+
+
+  @@index([user_id, type])
+
+  @@index([token_hash])
+
+  @@map("email_tokens")
+
+}
+
+
+
+model Project {
+
+  project_id      Int      @id @default(autoincrement())
+
+  name            String
+
+  description     String?
+
+  cover_image_url String?
+
+  owner_id        Int
+
+  created_at      DateTime @default(now())
+
+  updated_at      DateTime @updatedAt
+
+
+
+  owner User @relation("ProjectOwner", fields: [owner_id], references: [user_id], onDelete: Restrict)
+
+
+
+  vacancies               Vacancy[]
+
+  projectMembers          ProjectMember[]
+
+  projectMemberDismissals ProjectMemberDismissal[]
+
+  tags                    ProjectTag[]
+
+
+
+  @@index([owner_id])
+
+  @@map("projects")
+
+}
+
+
+
+model Vacancy {
+
+  vacancy_id       Int           @id @default(autoincrement())
+
+  title            String
+
+  description      String?
+
+  requirements     String?
+
+  role_position    String?
+
+  status           VacancyStatus @default(OPEN)
+
+  project_id       Int
+
+  contact_email    String?
+
+  contact_phone    String?
+
+  contact_telegram String?
+
+  contact_other    String?
+
+  created_at       DateTime      @default(now())
+
+  updated_at       DateTime      @updatedAt
+
+
+
+  project Project @relation(fields: [project_id], references: [project_id], onDelete: Cascade)
+
+
+
+  applications Application[]
+
+  tags         VacancyTag[]
+
+
+
+  @@index([project_id])
+
+  @@index([status])
+
+  @@index([project_id, status])
+
+  @@map("vacancies")
+
+}
+
+
+
+model Application {
+
+  application_id   Int               @id @default(autoincrement())
+
+  user_id          Int
+
+  vacancy_id       Int
+
+  status           ApplicationStatus @default(SUBMITTED)
+
+  decision_by      Int?
+
+  decision_comment String?
+
+  decision_at      DateTime?
+
+  created_at       DateTime          @default(now())
+
+  updated_at       DateTime          @updatedAt
+
+
+
+  user          User    @relation("CandidateApplications", fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  vacancy       Vacancy @relation(fields: [vacancy_id], references: [vacancy_id], onDelete: Cascade)
+
+  decisionMaker User?   @relation("ApplicationDecisionMaker", fields: [decision_by], references: [user_id], onDelete: SetNull)
+
+
+
+  interviews Interview[]
+
+
+
+  @@unique([user_id, vacancy_id])
+
+  @@index([user_id])
+
+  @@index([vacancy_id])
+
+  @@index([status])
+
+  @@index([vacancy_id, status])
+
+  @@map("applications")
+
+}
+
+
+
+model Interview {
+
+  interview_id   Int             @id @default(autoincrement())
+
+  application_id Int
+
+  round_number   Int             @default(1)
+
+  interviewer_id Int
+
+  date           DateTime?
+
+  status         InterviewStatus @default(ASSIGNED)
+
+  created_at     DateTime        @default(now())
+
+  updated_at     DateTime        @updatedAt
+
+
+
+  application Application @relation(fields: [application_id], references: [application_id], onDelete: Cascade)
+
+  interviewer User        @relation("InterviewerInterviews", fields: [interviewer_id], references: [user_id], onDelete: Restrict)
+
+
+
+  result InterviewResult?
+
+
+
+  @@unique([application_id, round_number])
+
+  @@index([application_id])
+
+  @@index([interviewer_id])
+
+  @@index([status])
+
+  @@index([date])
+
+  @@index([interviewer_id, status])
+
+  @@map("interviews")
+
+}
+
+
+
+model InterviewResult {
+
+  result_id      Int                     @id @default(autoincrement())
+
+  interview_id   Int                     @unique
+
+  score          Int
+
+  comment        String?
+
+  recommendation InterviewRecommendation
+
+  created_at     DateTime                @default(now())
+
+  updated_at     DateTime                @updatedAt
+
+
+
+  interview Interview @relation(fields: [interview_id], references: [interview_id], onDelete: Cascade)
+
+
+
+  @@map("interview_results")
+
+}
+
+
+
+model Tag {
+
+  tag_id     Int      @id @default(autoincrement())
+
+  name       String   @unique
+
+  created_at DateTime @default(now())
+
+
+
+  vacancies   VacancyTag[]
+
+  projectTags ProjectTag[]
+
+
+
+  @@map("tags")
+
+}
+
+
+
+model VacancyTag {
+
+  vacancy_id Int
+
+  tag_id     Int
+
+
+
+  vacancy Vacancy @relation(fields: [vacancy_id], references: [vacancy_id], onDelete: Cascade)
+
+  tag     Tag     @relation(fields: [tag_id], references: [tag_id], onDelete: Cascade)
+
+
+
+  @@id([vacancy_id, tag_id])
+
+  @@index([tag_id])
+
+  @@map("vacancy_tags")
+
+}
+
+
+
+model ProjectTag {
+
+  project_id Int
+
+  tag_id     Int
+
+
+
+  project Project @relation(fields: [project_id], references: [project_id], onDelete: Cascade)
+
+  tag     Tag     @relation(fields: [tag_id], references: [tag_id], onDelete: Cascade)
+
+
+
+  @@id([project_id, tag_id])
+
+  @@index([tag_id])
+
+  @@map("project_tags")
+
+}
+
+
+
+model ProjectMember {
+
+  id              Int      @id @default(autoincrement())
+
+  project_id      Int
+
+  user_id         Int
+
+  role_in_project String
+
+  created_at      DateTime @default(now())
+
+  updated_at      DateTime @updatedAt
+
+
+
+  project Project @relation(fields: [project_id], references: [project_id], onDelete: Cascade)
+
+  user    User    @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+
+
+  @@unique([project_id, user_id, role_in_project])
+
+  @@index([project_id])
+
+  @@index([user_id])
+
+  @@map("project_members")
+
+}
+
+
+
+model ProjectMemberDismissal {
+
+  id              Int      @id @default(autoincrement())
+
+  project_id      Int
+
+  user_id         Int
+
+  role_in_project String
+
+  created_at      DateTime @default(now())
+
+
+
+  project Project @relation(fields: [project_id], references: [project_id], onDelete: Cascade)
+
+  user    User    @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+
+
+  @@unique([project_id, user_id, role_in_project])
+
+  @@index([project_id])
+
+  @@map("project_member_dismissals")
+
+}
+
+
+
+enum EmailTokenType {
+
+  EMAIL_VERIFICATION @map("email_verification")
+
+  PASSWORD_RESET     @map("password_reset")
+
+}
+
+
+
+enum SystemRole {
+
+  CANDIDATE       @map("candidate")
+
+  INTERVIEWER     @map("interviewer")
+
+  PROJECT_MANAGER @map("project_manager")
+
+}
+
+
+
+enum VacancyStatus {
+
+  OPEN     @map("open")
+
+  CLOSED   @map("closed")
+
+  PAUSED   @map("paused")
+
+  ARCHIVED @map("archived")
+
+}
+
+
+
+enum ApplicationStatus {
+
+  SUBMITTED                     @map("submitted")
+
+  UNDER_REVIEW                  @map("under_review")
+
+  INTERVIEW_ASSIGNED            @map("interview_assigned")
+
+  INTERVIEW_SCHEDULED           @map("interview_scheduled")
+
+  INTERVIEW_COMPLETED           @map("interview_completed")
+
+  ADDITIONAL_INTERVIEW_REQUIRED @map("additional_interview_required")
+
+  ACCEPTED                      @map("accepted")
+
+  REJECTED                      @map("rejected")
+
+  WITHDRAWN                     @map("withdrawn")
+
+}
+
+
+
+enum InterviewStatus {
+
+  ASSIGNED  @map("assigned")
+
+  SCHEDULED @map("scheduled")
+
+  AWAITING_EVALUATION @map("awaiting_evaluation")
+
+  COMPLETED @map("completed")
+
+  CANCELED  @map("canceled")
+
+}
+
+
+
+enum InterviewRecommendation {
+
+  RECOMMENDED          @map("recommended")
+
+  NOT_RECOMMENDED      @map("not_recommended")
+
+  RESERVE              @map("reserve")
+
+  ADDITIONAL_INTERVIEW @map("additional_interview")
+
+}
+
+
