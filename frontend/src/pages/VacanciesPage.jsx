@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Alert from '../components/Alert.jsx';
 import ListToolbar from '../components/ListToolbar.jsx';
+import Pagination from '../components/Pagination.jsx';
 import ProjectCover from '../components/ProjectCover.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import { TagBadge } from '../components/TagChips.jsx';
@@ -11,11 +12,14 @@ import { tagApi, vacancyApi } from '../api/endpoints';
 import { useTranslation } from '../hooks/useTranslation';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { asArray, compactText } from '../utils/data';
+import { DEFAULT_PAGE_LIMIT, normalizePagination } from '../utils/pagination';
 import { logger } from '../utils/logger';
 
 export default function VacanciesPage() {
   const { t } = useTranslation();
   const [vacancies, setVacancies] = useState([]);
+  const [pagination, setPagination] = useState(() => normalizePagination(null));
+  const [offset, setOffset] = useState(0);
   const [tags, setTags] = useState([]);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('newest');
@@ -49,10 +53,13 @@ export default function VacanciesPage() {
           q: debouncedSearch,
           sort,
           tags: selectedTags.join(','),
+          limit: DEFAULT_PAGE_LIMIT,
+          offset,
         });
 
         if (active) {
           setVacancies(asArray(data.vacancies));
+          setPagination(normalizePagination(data.pagination));
         }
       } catch (err) {
         const text = getApiError(err, t);
@@ -73,7 +80,17 @@ export default function VacanciesPage() {
     return () => {
       active = false;
     };
-  }, [debouncedSearch, sort, selectedTags, t]);
+  }, [debouncedSearch, sort, selectedTags, offset, t]);
+
+  function handleSearchChange(value) {
+    setSearch(value);
+    setOffset(0);
+  }
+
+  function handleSortChange(value) {
+    setSort(value);
+    setOffset(0);
+  }
 
   function toggleTag(tagName) {
     setSelectedTags((current) => (
@@ -81,6 +98,7 @@ export default function VacanciesPage() {
         ? current.filter((entry) => entry !== tagName)
         : [...current, tagName]
     ));
+    setOffset(0);
   }
 
   return (
@@ -93,9 +111,9 @@ export default function VacanciesPage() {
 
       <ListToolbar
         searchValue={search}
-        onSearchChange={setSearch}
+        onSearchChange={handleSearchChange}
         sortValue={sort}
-        onSortChange={setSort}
+        onSortChange={handleSortChange}
         sortOptions={sortOptions}
         tags={tags}
         selectedTags={selectedTags}
@@ -140,6 +158,10 @@ export default function VacanciesPage() {
       ) : (
         <EmptyState title={t('vacancies.emptyTitle')}>{t('vacancies.emptyDescription')}</EmptyState>
       )}
+
+      {!loading ? (
+        <Pagination pagination={pagination} onChange={setOffset} />
+      ) : null}
     </section>
   );
 }

@@ -29,7 +29,7 @@ function getTransporter() {
 
 async function sendEmail({ to, subject, text, html }) {
   if (!isSmtpConfigured()) {
-    logger.warn('email_skipped_smtp_not_configured', { to, subject });
+    logger.warn('email_skipped_smtp_not_configured', { subject });
     return { skipped: true };
   }
 
@@ -42,7 +42,7 @@ async function sendEmail({ to, subject, text, html }) {
     html: html || text.replace(/\n/g, '<br>'),
   });
 
-  logger.action('email_sent', { to, subject, messageId: info.messageId });
+  logger.action('email_sent', { subject, messageId: info.messageId });
   return info;
 }
 

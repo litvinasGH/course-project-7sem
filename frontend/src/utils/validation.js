@@ -1,3 +1,5 @@
+export const PASSWORD_MIN_LENGTH = 8;
+
 export function createValidators(t) {
   function validateEmail(email) {
     const value = String(email || '').trim();
@@ -13,7 +15,7 @@ export function createValidators(t) {
     return '';
   }
 
-  function validatePassword(password, { minLength = 6 } = {}) {
+  function validatePassword(password, { minLength = PASSWORD_MIN_LENGTH } = {}) {
     const value = String(password || '');
 
     if (!value) {
@@ -22,6 +24,14 @@ export function createValidators(t) {
 
     if (value.length < minLength) {
       return t('validation.passwordMin', { min: minLength });
+    }
+
+    return '';
+  }
+
+  function validatePasswordRequired(password) {
+    if (!String(password || '')) {
+      return t('validation.passwordRequired');
     }
 
     return '';
@@ -52,6 +62,7 @@ export function createValidators(t) {
   return {
     validateEmail,
     validatePassword,
+    validatePasswordRequired,
     validateName,
     validatePasswordMatch,
   };

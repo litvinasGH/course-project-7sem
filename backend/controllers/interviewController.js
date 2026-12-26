@@ -11,8 +11,8 @@ async function assignInterviewer(req, res) {
 }
 
 async function getMyAssignedInterviews(req, res) {
-  const interviews = await interviewService.getAssignedInterviews(req.user.user_id);
-  res.json({ interviews });
+  const result = await interviewService.getAssignedInterviews(req.user.user_id, req.query);
+  res.json({ interviews: result.items, pagination: result.pagination });
 }
 
 async function scheduleInterview(req, res) {

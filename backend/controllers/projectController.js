@@ -1,8 +1,8 @@
 const projectService = require('../services/projectService');
 
 async function getProjects(req, res) {
-  const projects = await projectService.getProjects(req.user, req.query);
-  res.json({ projects });
+  const result = await projectService.getProjects(req.user, req.query);
+  res.json({ projects: result.items, pagination: result.pagination });
 }
 
 async function getProject(req, res) {

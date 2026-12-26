@@ -1,42 +1,74 @@
-const jwt = require('jsonwebtoken');
 const prisma = require('../db');
-const config = require('../utils/config');
 const AppError = require('../utils/appError');
 const asyncHandler = require('../utils/asyncHandler');
+const { getAuthToken } = require('../utils/cookies');
+const { verifySessionToken, isRecentAuthTime } = require('../utils/session');
 
-const authenticate = asyncHandler(async (req, res, next) => {
-  const header = req.headers.authorization || '';
-  const [type, token] = header.split(' ');
+async function resolveSessionUser(token) {
+  const payload = verifySessionToken(token);
 
-  if (type !== 'Bearer' || !token) {
-    throw new AppError('Authentication token is required', 401);
-  }
-
-  let payload;
-
-  try {
-    payload = jwt.verify(token, config.jwtSecret);
-  } catch (err) {
-    throw new AppError('Invalid or expired token', 401);
+  if (!payload) {
+    return null;
   }
 
   const user = await prisma.user.findUnique({
-    where: { user_id: Number(payload.user_id) },
+    where: { user_id: payload.user_id },
   });
 
   if (!user) {
-    throw new AppError('User not found', 401);
+    return null;
+  }
+
+  return { user, payload };
+}
+
+const authenticate = asyncHandler(async (req, res, next) => {
+  const token = getAuthToken(req);
+
+  if (!token) {
+    throw new AppError('Authentication token is required', 401);
+  }
+
+  const resolved = await resolveSessionUser(token);
+
+  if (!resolved) {
+    throw new AppError('Invalid or expired token', 401);
   }
 
   req.auth = {
-    user_id: user.user_id,
-    role: user.role,
+    user_id: resolved.user.user_id,
+    role: resolved.user.role,
+    auth_time: resolved.payload.auth_time,
+    token,
   };
-  req.user = user;
+  req.user = resolved.user;
 
   next();
 });
 
+function isRecentSession(req) {
+  return Boolean(req.auth && isRecentAuthTime(req.auth.auth_time));
+}
+
+function requireRecentAuth(req) {
+  if (!isRecentSession(req)) {
+    throw new AppError('Recent re-authentication is required', 403);
+  }
+}
+
+function requireRecentAuthMiddleware(req, res, next) {
+  try {
+    requireRecentAuth(req);
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   authenticate,
+  resolveSessionUser,
+  isRecentSession,
+  requireRecentAuth,
+  requireRecentAuthMiddleware,
 };

@@ -12,7 +12,7 @@ import { logger } from '../utils/logger';
 export default function OAuthCallbackPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { establishSession } = useAuth();
+  const { refreshUser } = useAuth();
   const { t } = useTranslation();
   const [error, setError] = useState('');
   const provider = searchParams.get('provider') || 'github';
@@ -30,17 +30,8 @@ export default function OAuthCallbackPage() {
         return;
       }
 
-      const token = searchParams.get('token');
-
-      if (!token) {
-        if (active) {
-          setError(t('auth.oauth.callbackMissingToken'));
-        }
-        return;
-      }
-
       try {
-        const user = await establishSession(token);
+        const user = await refreshUser();
 
         if (!active) {
           return;
@@ -63,7 +54,7 @@ export default function OAuthCallbackPage() {
     return () => {
       active = false;
     };
-  }, [establishSession, navigate, provider, searchParams, t]);
+  }, [navigate, provider, refreshUser, searchParams, t]);
 
   if (error) {
     return (

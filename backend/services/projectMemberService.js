@@ -13,28 +13,45 @@ const {
 const ratingService = require('./ratingService');
 const { syncProjectMembers } = require('./projectMemberSyncService');
 const { notifyProjectMemberAdded } = require('./emailNotificationService');
+const { parseListQuery, buildPrismaOrderBy, buildPaginationMeta } = require('../utils/listQuery');
 const logger = require('../utils/logger');
 
-async function getProjectMembers(projectId, user) {
+async function getProjectMembers(projectId, user, query = {}) {
   const project = await getProjectOrThrow(projectId);
   assertProjectReadable(project, user);
 
   await syncProjectMembers(projectId);
 
-  const members = await prisma.projectMember.findMany({
-    where: { project_id: projectId },
-    include: { user: true },
-    orderBy: [{ role_in_project: 'asc' }, { id: 'asc' }],
-  });
+  const filters = parseListQuery(query, { defaultSort: 'newest' });
+  const where = { project_id: projectId };
+  const orderBy = buildPrismaOrderBy(filters.sort, {
+    name: 'role_in_project',
+    title: 'role_in_project',
+  }, 'id');
 
-  const enriched = await Promise.all(
-    members.map(async (member) => {
-      const rating = await ratingService.calculateUserRating(member.user);
-      return formatProjectMember(member, rating);
+  const [members, total] = await Promise.all([
+    prisma.projectMember.findMany({
+      where,
+      include: { user: true },
+      orderBy,
+      skip: filters.offset,
+      take: filters.limit,
     }),
-  );
+    prisma.projectMember.count({ where }),
+  ]);
 
-  return enriched;
+  const ratings = await ratingService.calculateUserRatings(
+    members.map((member) => member.user).filter(Boolean),
+  );
+  const items = members.map((member) => formatProjectMember(
+    member,
+    member.user ? ratings.get(member.user_id) || null : null,
+  ));
+
+  return {
+    items,
+    pagination: buildPaginationMeta(total, filters.limit, filters.offset, items.length),
+  };
 }
 
 async function addProjectMember(projectId, data, user) {
@@ -92,8 +109,8 @@ async function addProjectMember(projectId, data, user) {
       roleInProject: data.role_in_project,
     });
 
-    const rating = await ratingService.calculateUserRating(member.user);
-    return formatProjectMember(member, rating);
+    const ratings = await ratingService.calculateUserRatings([member.user]);
+    return formatProjectMember(member, ratings.get(member.user_id) || null);
   } catch (err) {
     if (err.code === 'P2002') {
       throw new AppError('This user already has this role on the project', 409);

@@ -92,12 +92,15 @@ export default function VacancyForm({
           ))}
         </select>
       </Field>
-      {allTags.length ? (
-        <div>
-          <p className="field-label">{t('vacancies.tagsFilter')}</p>
-          <TagChips tags={allTags} selected={form.tags} onToggle={onToggleTag} />
-        </div>
-      ) : null}
+      <div>
+        <p className="field-label">{t('vacancies.tagsFilter')}</p>
+        <TagChips
+          tags={allTags}
+          selected={form.tags}
+          onToggle={onToggleTag}
+          allowCustom
+        />
+      </div>
       <Field label={t('vacancy.contactEmail')}>
         <input name="contact_email" type="email" value={form.contact_email} onChange={updateField} />
       </Field>

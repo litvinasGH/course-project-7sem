@@ -11,8 +11,8 @@ async function applyToVacancy(req, res) {
 }
 
 async function getMyApplications(req, res) {
-  const applications = await applicationService.getMyApplications(req.user.user_id);
-  res.json({ applications });
+  const result = await applicationService.getMyApplications(req.user.user_id, req.query);
+  res.json({ applications: result.items, pagination: result.pagination });
 }
 
 async function makeDecision(req, res) {
@@ -25,13 +25,22 @@ async function makeDecision(req, res) {
   res.json({ application });
 }
 
-async function getVacancyApplications(req, res) {
-  const applications = await applicationService.getVacancyApplications(
-    req.params.vacancyId,
+async function withdrawApplication(req, res) {
+  const application = await applicationService.withdrawApplication(
+    Number(req.params.applicationId),
     req.user,
   );
+  res.json({ application });
+}
 
-  res.json({ applications });
+async function getVacancyApplications(req, res) {
+  const result = await applicationService.getVacancyApplications(
+    req.params.vacancyId,
+    req.user,
+    req.query,
+  );
+
+  res.json({ applications: result.items, pagination: result.pagination });
 }
 
 module.exports = {
@@ -39,4 +48,5 @@ module.exports = {
   getMyApplications,
   getVacancyApplications,
   makeDecision,
+  withdrawApplication,
 };

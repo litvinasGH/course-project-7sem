@@ -33,7 +33,7 @@ export default function LoginPage() {
 
     const nextErrors = collectErrors({
       email: validators.validateEmail(form.email),
-      password: validators.validatePassword(form.password),
+      password: validators.validatePasswordRequired(form.password),
     });
 
     setFieldErrors(nextErrors);

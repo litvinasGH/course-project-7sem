@@ -3,6 +3,7 @@ import Alert from '../components/Alert.jsx';
 import Field from '../components/Field.jsx';
 import InterviewContacts from '../components/InterviewContacts.jsx';
 import InterviewReadOnlyPanel from '../components/InterviewReadOnlyPanel.jsx';
+import Pagination from '../components/Pagination.jsx';
 import UserLink from '../components/UserLink.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import { EmptyState, LoadingState, PageHeader } from '../components/StateBlock.jsx';
@@ -11,6 +12,7 @@ import { interviewApi } from '../api/endpoints';
 import { useTranslation } from '../hooks/useTranslation';
 import { asArray, formatDateTime, toDateTimeLocalValue } from '../utils/data';
 import { statusLabel } from '../utils/labels';
+import { DEFAULT_PAGE_LIMIT, normalizePagination } from '../utils/pagination';
 import { logger } from '../utils/logger';
 
 const RECOMMENDATION_VALUES = [
@@ -32,6 +34,8 @@ function defaultForm(interview) {
 export default function InterviewsPage() {
   const { t, locale } = useTranslation();
   const [interviews, setInterviews] = useState([]);
+  const [pagination, setPagination] = useState(() => normalizePagination(null));
+  const [offset, setOffset] = useState(0);
   const [forms, setForms] = useState({});
   const [results, setResults] = useState({});
   const [error, setError] = useState('');
@@ -44,9 +48,13 @@ export default function InterviewsPage() {
     setError('');
 
     try {
-      const { data } = await interviewApi.assigned();
+      const { data } = await interviewApi.assigned({
+        limit: DEFAULT_PAGE_LIMIT,
+        offset,
+      });
       const items = asArray(data.interviews);
       setInterviews(items);
+      setPagination(normalizePagination(data.pagination));
       setForms(Object.fromEntries(items.map((interview) => [interview.interview_id, defaultForm(interview)])));
     } catch (err) {
       const text = getApiError(err, t);
@@ -59,7 +67,7 @@ export default function InterviewsPage() {
 
   useEffect(() => {
     loadInterviews();
-  }, []);
+  }, [offset]);
 
   function formFor(interview) {
     return forms[interview.interview_id] || defaultForm(interview);
@@ -287,6 +295,10 @@ export default function InterviewsPage() {
       ) : (
         <EmptyState title={t('interviews.emptyTitle')}>{t('interviews.emptyDescription')}</EmptyState>
       )}
+
+      {!loading ? (
+        <Pagination pagination={pagination} onChange={setOffset} />
+      ) : null}
     </section>
   );
 }

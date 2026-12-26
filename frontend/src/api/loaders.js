@@ -1,9 +1,14 @@
 import { projectApi, vacancyApi } from './endpoints';
 import { asArray } from '../utils/data';
+import { normalizePagination } from '../utils/pagination';
 
 export async function loadProjectList(params = {}) {
   const { data } = await projectApi.list(params);
-  return asArray(data.projects);
+
+  return {
+    items: asArray(data.projects),
+    pagination: normalizePagination(data.pagination),
+  };
 }
 
 export async function loadProjectWithVacancies(projectId, params = {}) {
@@ -15,6 +20,7 @@ export async function loadProjectWithVacancies(projectId, params = {}) {
   return {
     project: projectResponse.data.project || null,
     vacancies: asArray(vacanciesResponse.data.vacancies),
+    pagination: normalizePagination(vacanciesResponse.data.pagination),
   };
 }
 

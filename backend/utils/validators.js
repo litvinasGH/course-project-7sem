@@ -1,6 +1,7 @@
 const { normalizeOptionalContact } = require('./contacts');
-
-const { parseListQuery, parseTagList, SORT_SPECS } = require('./listQuery');
+const { PASSWORD_MIN_LENGTH, PASSWORD_MIN_ERROR } = require('./passwordPolicy');
+const { collectTagInput } = require('./tags');
+const { parseListQuery, parsePagination } = require('./listQuery');
 
 const ROLES = new Set(['CANDIDATE', 'INTERVIEWER', 'PROJECT_MANAGER']);
 const VACANCY_STATUSES = new Set(['OPEN', 'CLOSED', 'PAUSED', 'ARCHIVED']);
@@ -177,6 +178,12 @@ function parsePositiveInt(value, fieldName) {
   return { value: parsed };
 }
 
+function parseBodyTags(value, errors) {
+  const result = collectTagInput(value);
+  errors.push(...result.errors);
+  return result.tags.map((tag) => tag.slug);
+}
+
 function validateRegisterBody(body) {
   const errors = [];
   const name = String(body.name || '').trim();
@@ -191,8 +198,8 @@ function validateRegisterBody(body) {
     errors.push('valid email is required');
   }
 
-  if (password.length < 6) {
-    errors.push('password must contain at least 6 characters');
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    errors.push(PASSWORD_MIN_ERROR);
   }
 
   return {
@@ -249,7 +256,7 @@ function validateVacancyBody(body) {
     errors.push('status must be OPEN, CLOSED, PAUSED, or ARCHIVED');
   }
 
-  const tags = parseTagList(body.tags);
+  const tags = parseBodyTags(body.tags, errors);
   const requirements = isNonEmptyString(body.requirements) ? body.requirements.trim() : null;
   const rolePosition = isNonEmptyString(body.role_position || body.rolePosition)
     ? String(body.role_position || body.rolePosition).trim()
@@ -333,7 +340,7 @@ function validateVacancyUpdateBody(body) {
   }
 
   if (body.tags !== undefined) {
-    value.tags = parseTagList(body.tags);
+    value.tags = parseBodyTags(body.tags, errors);
   }
 
   appendVacancyContactValidation(body, errors, value);
@@ -363,7 +370,7 @@ function validateProjectUpdateBody(body) {
   }
 
   if (body.tags !== undefined) {
-    value.tags = parseTagList(body.tags);
+    value.tags = parseBodyTags(body.tags, errors);
   }
 
   if (!Object.keys(value).length) {
@@ -397,8 +404,8 @@ function validateResetPasswordBody(body) {
     errors.push('token is required');
   }
 
-  if (!password || password.length < 8) {
-    errors.push('password must be at least 8 characters');
+  if (!password || password.length < PASSWORD_MIN_LENGTH) {
+    errors.push(PASSWORD_MIN_ERROR);
   }
 
   return { errors, value: { token, password } };
@@ -415,34 +422,46 @@ function validateVerifyEmailQuery(query) {
   return { errors, value: { token } };
 }
 
-function validateListSearchQuery(query) {
-  const filters = parseListQuery(query);
+function finishListFilters(filters) {
+  const errors = [...(filters.paginationErrors || [])];
+  const {
+    paginationErrors,
+    sortInvalid,
+    projectIdInvalid,
+    ...value
+  } = filters;
 
-  if (filters.sort && !SORT_SPECS[filters.sort]) {
-    return { errors: ['sort option is invalid'], value: {} };
+  if (sortInvalid) {
+    errors.unshift('sort option is invalid');
   }
 
-  return { errors: [], value: filters };
+  if (projectIdInvalid) {
+    errors.unshift('project_id must be a positive integer');
+  }
+
+  return { errors, value };
+}
+
+function validateListSearchQuery(query) {
+  const filters = parseListQuery(query);
+  return finishListFilters(filters);
 }
 
 function validateVacancySearchQuery(query) {
   const filters = parseListQuery(query, { defaultSort: 'newest' });
-
-  if (filters.sort && !SORT_SPECS[filters.sort]) {
-    return { errors: ['sort option is invalid'], value: {} };
-  }
+  const result = finishListFilters(filters);
 
   if (filters.status) {
     const status = normalizeVacancyStatus(filters.status);
 
     if (!status) {
-      return { errors: ['status must be OPEN, CLOSED, PAUSED, or ARCHIVED'], value: {} };
+      result.errors.unshift('status must be OPEN, CLOSED, PAUSED, or ARCHIVED');
+    } else {
+      result.value.status = status;
     }
-
-    filters.status = status;
   }
 
-  return { errors: [], value: filters };
+  return result;
 }
 
 function validateUserIdParams(params) {
@@ -538,7 +557,8 @@ function validateInterviewResultBody(body) {
 function validateProfileBody(body) {
   const errors = [];
   const name = String(body.name || '').trim();
-  const email = normalizeEmail(body.email);
+  const hasEmailField = body.email !== undefined;
+  const email = hasEmailField ? normalizeEmail(body.email) : undefined;
   const currentPassword = String(body.current_password || body.currentPassword || '');
   const newPassword = String(body.new_password || body.newPassword || '');
   const confirmPassword = String(body.confirm_password || body.confirmPassword || '');
@@ -547,15 +567,15 @@ function validateProfileBody(body) {
     errors.push('name is required');
   }
 
-  if (!email || !email.includes('@')) {
+  if (hasEmailField && (!email || !email.includes('@'))) {
     errors.push('valid email is required');
   }
 
   const wantsPasswordChange = Boolean(newPassword || currentPassword || confirmPassword);
 
   if (newPassword) {
-    if (newPassword.length < 6) {
-      errors.push('new password must contain at least 6 characters');
+    if (newPassword.length < PASSWORD_MIN_LENGTH) {
+      errors.push(PASSWORD_MIN_ERROR);
     }
 
     if (newPassword !== confirmPassword) {
@@ -584,7 +604,7 @@ function validateProfileBody(body) {
 
   const value = {
     name,
-    email,
+    email: hasEmailField ? email : undefined,
     bio: bio === undefined ? undefined : bio,
     github_username: githubUsername === undefined ? undefined : githubUsername,
     currentPassword: currentPassword || null,
@@ -601,23 +621,26 @@ function validateProfileBody(body) {
 
 function validateUserSearchQuery(query) {
   const q = String(query.q || query.query || '').trim();
-  const role = query.role ? normalizeRole(query.role) : undefined;
-  const limit = query.limit ? Number(query.limit) : 10;
+  const rawRole = query.role ? String(query.role).trim() : '';
+  const role = rawRole ? normalizeRole(rawRole) : undefined;
+  const pagination = parsePagination(query);
+  const errors = [...pagination.errors];
 
   if (q.length < 2) {
-    return { errors: ['search query must be at least 2 characters'], value: {} };
+    errors.push('search query must be at least 2 characters');
   }
 
-  if (role && !ROLES.has(role)) {
-    return { errors: ['role filter is invalid'], value: {} };
+  if (rawRole && (!role || !ROLES.has(role))) {
+    errors.push('role filter is invalid');
   }
 
   return {
-    errors: [],
+    errors,
     value: {
       q,
       role,
-      limit: Number.isInteger(limit) && limit > 0 ? limit : 10,
+      limit: pagination.limit,
+      offset: pagination.offset,
     },
   };
 }
@@ -739,7 +762,73 @@ function validateApplicationDecisionBody(body) {
   };
 }
 
+
+function validatePasswordSetBody(body) {
+  const errors = [];
+  const password = String(body.password || '');
+  const confirmPassword = String(body.confirm_password || body.confirmPassword || '');
+
+  if (!password || password.length < PASSWORD_MIN_LENGTH) {
+    errors.push(!password ? 'password is required' : PASSWORD_MIN_ERROR);
+  }
+
+  if (confirmPassword && confirmPassword !== password) {
+    errors.push('new password and confirmation must match');
+  }
+
+  return { errors, value: { password } };
+}
+
+function validatePasswordChangeBody(body) {
+  const errors = [];
+  const currentPassword = String(body.current_password || body.currentPassword || '');
+  const newPassword = String(body.new_password || body.newPassword || '');
+  const confirmPassword = String(body.confirm_password || body.confirmPassword || '');
+
+  if (!currentPassword) {
+    errors.push('current password is required');
+  }
+
+  if (!newPassword || newPassword.length < PASSWORD_MIN_LENGTH) {
+    errors.push(!newPassword ? 'new password is required' : PASSWORD_MIN_ERROR);
+  }
+
+  if (confirmPassword && confirmPassword !== newPassword) {
+    errors.push('new password and confirmation must match');
+  }
+
+  return { errors, value: { currentPassword, newPassword } };
+}
+
+function validateReauthBody(body) {
+  const errors = [];
+  const password = String(body.password || '');
+
+  if (!password) {
+    errors.push('password is required');
+  }
+
+  return { errors, value: { password } };
+}
+
+function validateTagBody(body) {
+  const errors = [];
+  const result = collectTagInput(body.name);
+
+  if (!result.tags.length) {
+    errors.push('tag name is required');
+  }
+
+  errors.push(...result.errors);
+
+  return {
+    errors,
+    value: result.tags[0] ? { tag: result.tags[0] } : {},
+  };
+}
+
 module.exports = {
+  normalizeEmail,
   validateRegisterBody,
   validateLoginBody,
   validateProfileBody,
@@ -767,4 +856,8 @@ module.exports = {
   validateProjectMemberParams,
   validateListSearchQuery,
   validateVacancySearchQuery,
+  validatePasswordSetBody,
+  validatePasswordChangeBody,
+  validateReauthBody,
+  validateTagBody,
 };

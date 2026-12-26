@@ -13,7 +13,7 @@ const {
 } = require('../utils/validators');
 
 const { validateQuery } = require('../middleware/validationMiddleware');
-const { validateVacancySearchQuery } = require('../utils/validators');
+const { validateVacancySearchQuery, validateListSearchQuery } = require('../utils/validators');
 
 const router = express.Router();
 
@@ -53,6 +53,7 @@ router.get(
   authenticate,
   authorizeRoles('PROJECT_MANAGER'),
   validateParams(validateVacancyParams),
+  validateQuery(validateListSearchQuery),
   asyncHandler(applicationController.getVacancyApplications),
 );
 

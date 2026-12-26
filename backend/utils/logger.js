@@ -12,12 +12,23 @@ function normalizeError(error) {
   };
 }
 
+function safePathname(url) {
+  const value = String(url || '');
+  const index = value.indexOf('?');
+
+  if (index === -1) {
+    return value;
+  }
+
+  return value.slice(0, index);
+}
+
 function requestContext(req) {
   const user = req.user || req.auth || {};
 
   return {
     method: req.method,
-    path: req.originalUrl || req.url,
+    path: safePathname(req.originalUrl || req.url),
     user_id: user.user_id,
     role: user.role,
   };
@@ -53,4 +64,5 @@ module.exports = {
   action: (event, payload) => write('info', event, payload),
   normalizeError,
   requestContext,
+  safePathname,
 };

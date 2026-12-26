@@ -4,6 +4,7 @@ import Alert from '../components/Alert.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import Field from '../components/Field.jsx';
 import ListToolbar from '../components/ListToolbar.jsx';
+import Pagination from '../components/Pagination.jsx';
 import ProjectCover from '../components/ProjectCover.jsx';
 import ProjectCoverUpload from '../components/ProjectCoverUpload.jsx';
 import ProjectMemberCard from '../components/ProjectMemberCard.jsx';
@@ -19,6 +20,7 @@ import { useAuth } from '../hooks/useAuth.jsx';
 import { useTranslation } from '../hooks/useTranslation';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { asArray, compactText } from '../utils/data';
+import { DEFAULT_PAGE_LIMIT, normalizePagination } from '../utils/pagination';
 import { isManager, ownsProject } from '../utils/roles';
 import { logger } from '../utils/logger';
 
@@ -29,6 +31,8 @@ export default function ProjectDetailsPage() {
   const { t } = useTranslation();
   const [project, setProject] = useState(null);
   const [vacancies, setVacancies] = useState([]);
+  const [vacancyPagination, setVacancyPagination] = useState(() => normalizePagination(null));
+  const [vacancyOffset, setVacancyOffset] = useState(0);
   const [form, setForm] = useState(vacancyFormFromVacancy(null));
   const [projectForm, setProjectForm] = useState({ name: '', description: '', tags: [] });
   const [projectSaving, setProjectSaving] = useState(false);
@@ -41,6 +45,9 @@ export default function ProjectDetailsPage() {
   const debouncedVacancySearch = useDebouncedValue(vacancySearch, 300);
   const [submitting, setSubmitting] = useState(false);
   const [members, setMembers] = useState([]);
+  const [membersPagination, setMembersPagination] = useState(() => normalizePagination(null));
+  const [membersOffset, setMembersOffset] = useState(0);
+  const [membersLoading, setMembersLoading] = useState(false);
   const [memberForm, setMemberForm] = useState({ user: null, role_in_project: '' });
   const [memberSubmitting, setMemberSubmitting] = useState(false);
   const [removingMemberId, setRemovingMemberId] = useState(null);
@@ -57,7 +64,7 @@ export default function ProjectDetailsPage() {
     { value: 'title_desc', label: t('common.sortTitleDesc') },
   ]), [t]);
 
-  async function loadVacancies() {
+  async function loadProjectAndVacancies() {
     setLoading(true);
     setError('');
 
@@ -65,20 +72,12 @@ export default function ProjectDetailsPage() {
       const data = await loadProjectWithVacancies(id, {
         q: debouncedVacancySearch,
         sort: vacancySort,
+        limit: DEFAULT_PAGE_LIMIT,
+        offset: vacancyOffset,
       });
       setProject(data.project);
       setVacancies(data.vacancies);
-
-      try {
-        const { data: membersData } = await projectApi.members(id);
-        setMembers(asArray(membersData.members));
-      } catch (membersErr) {
-        logger.warn('project_members_load_failed', {
-          project_id: id,
-          message: getApiError(membersErr, t),
-        });
-        setMembers([]);
-      }
+      setVacancyPagination(data.pagination);
     } catch (err) {
       const text = getApiError(err, t);
       logger.error('project_details_load_failed', { project_id: id, message: text });
@@ -88,9 +87,58 @@ export default function ProjectDetailsPage() {
     }
   }
 
+  async function loadMembers() {
+    setMembersLoading(true);
+
+    try {
+      const { data: membersData } = await projectApi.members(id, {
+        limit: DEFAULT_PAGE_LIMIT,
+        offset: membersOffset,
+      });
+      const items = asArray(membersData.members);
+      const nextPagination = normalizePagination(membersData.pagination);
+
+      if (!items.length && membersOffset > 0 && nextPagination.total > 0) {
+        const lastOffset = Math.floor((nextPagination.total - 1) / DEFAULT_PAGE_LIMIT)
+          * DEFAULT_PAGE_LIMIT;
+
+        if (lastOffset !== membersOffset) {
+          setMembersOffset(lastOffset);
+          return;
+        }
+      }
+
+      setMembers(items);
+      setMembersPagination(nextPagination);
+    } catch (membersErr) {
+      logger.warn('project_members_load_failed', {
+        project_id: id,
+        message: getApiError(membersErr, t),
+      });
+      setMembers([]);
+      setMembersPagination(normalizePagination(null));
+    } finally {
+      setMembersLoading(false);
+    }
+  }
+
   useEffect(() => {
-    loadVacancies();
-  }, [id, debouncedVacancySearch, vacancySort]);
+    loadProjectAndVacancies();
+  }, [id, debouncedVacancySearch, vacancySort, vacancyOffset]);
+
+  useEffect(() => {
+    loadMembers();
+  }, [id, membersOffset, t]);
+
+  function handleVacancySearchChange(value) {
+    setVacancySearch(value);
+    setVacancyOffset(0);
+  }
+
+  function handleVacancySortChange(value) {
+    setVacancySort(value);
+    setVacancyOffset(0);
+  }
 
   useEffect(() => {
     tagApi.list()
@@ -171,8 +219,12 @@ export default function ProjectDetailsPage() {
       });
       setMemberForm({ user: null, role_in_project: '' });
       setMessage(t('projects.details.memberAdded'));
-      const { data: membersData } = await projectApi.members(id);
-      setMembers(asArray(membersData.members));
+
+      if (membersOffset === 0) {
+        await loadMembers();
+      } else {
+        setMembersOffset(0);
+      }
     } catch (err) {
       setError(getApiError(err, t));
     } finally {
@@ -192,8 +244,7 @@ export default function ProjectDetailsPage() {
     try {
       await projectApi.removeMember(id, memberToRemove.id);
       setMessage(t('projects.details.memberRemoved'));
-      const { data: membersData } = await projectApi.members(id);
-      setMembers(asArray(membersData.members));
+      await loadMembers();
       setMemberToRemove(null);
     } catch (err) {
       setError(getApiError(err, t));
@@ -232,7 +283,12 @@ export default function ProjectDetailsPage() {
       await projectApi.createVacancy(id, vacancyFormToPayload(form));
       setForm(vacancyFormFromVacancy(null));
       setMessage(t('projects.details.vacancyCreated'));
-      await loadVacancies();
+
+      if (vacancyOffset === 0) {
+        await loadProjectAndVacancies();
+      } else {
+        setVacancyOffset(0);
+      }
     } catch (err) {
       const text = getApiError(err, t);
       logger.error('vacancy_create_failed', {
@@ -301,16 +357,15 @@ export default function ProjectDetailsPage() {
               rows={3}
             />
           </Field>
-          {allTags.length ? (
-            <div>
-              <p className="field-label">{t('projects.details.projectTags')}</p>
-              <TagChips
-                tags={allTags}
-                selected={projectForm.tags}
-                onToggle={toggleProjectTag}
-              />
-            </div>
-          ) : null}
+          <div>
+            <p className="field-label">{t('projects.details.projectTags')}</p>
+            <TagChips
+              tags={allTags}
+              selected={projectForm.tags}
+              onToggle={toggleProjectTag}
+              allowCustom
+            />
+          </div>
           <button className="button primary" type="submit" disabled={projectSaving}>
             {projectSaving ? t('common.saving') : t('projects.details.saveSettings')}
           </button>
@@ -347,6 +402,11 @@ export default function ProjectDetailsPage() {
         ) : (
           <p className="muted">{t('common.noData')}</p>
         )}
+        <Pagination
+          pagination={membersPagination}
+          onChange={setMembersOffset}
+          disabled={membersLoading}
+        />
       </section>
 
       {canManage && (
@@ -437,9 +497,9 @@ export default function ProjectDetailsPage() {
 
       <ListToolbar
         searchValue={vacancySearch}
-        onSearchChange={setVacancySearch}
+        onSearchChange={handleVacancySearchChange}
         sortValue={vacancySort}
-        onSortChange={setVacancySort}
+        onSortChange={handleVacancySortChange}
         sortOptions={vacancySortOptions}
         searchPlaceholder={t('vacancies.searchPlaceholder')}
       />
@@ -479,6 +539,10 @@ export default function ProjectDetailsPage() {
             : t('projects.details.emptyVacanciesGuest')}
         </EmptyState>
       )}
+
+      {!loading ? (
+        <Pagination pagination={vacancyPagination} onChange={setVacancyOffset} />
+      ) : null}
     </section>
   );
 }

@@ -15,6 +15,16 @@ function errorHandler(err, req, res, next) {
     return res.status(400).json({ error: 'Invalid JSON body' });
   }
 
+  if (err.type === 'entity.too.large') {
+    logger.warn('request_error', {
+      ...logger.requestContext(req),
+      status_code: 413,
+      error: logger.normalizeError(err),
+    });
+
+    return res.status(413).json({ error: 'Request body is too large' });
+  }
+
   if (err.code === 'P2002') {
     logger.warn('request_error', {
       ...logger.requestContext(req),

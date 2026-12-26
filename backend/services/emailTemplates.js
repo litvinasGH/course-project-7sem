@@ -16,6 +16,11 @@ function passwordResetEmail({ name, resetUrl }) {
   return layout('Reset your password', body);
 }
 
+function emailChangeEmail({ name, newEmail, verifyUrl }) {
+  const body = `Hello ${name},\n\nPlease confirm your new email address (${newEmail}) by opening this link:\n${verifyUrl}\n\nYour current email stays active until this change is confirmed. This link expires soon. If you did not request this change, ignore this message.`;
+  return layout('Confirm your new email address', body);
+}
+
 function interviewAssignedEmail({ recipientName, vacancyTitle, projectName, interviewsUrl }) {
   const body = `Hello ${recipientName},\n\nYou were assigned to interview for "${vacancyTitle}" (${projectName}).\n\nOpen your interviews: ${interviewsUrl}`;
   return layout('Interview assigned', body);
@@ -50,6 +55,7 @@ function projectMemberAddedEmail({ recipientName, projectName, role, projectUrl 
 module.exports = {
   verificationEmail,
   passwordResetEmail,
+  emailChangeEmail,
   interviewAssignedEmail,
   interviewScheduledEmail,
   applicationReceivedEmail,

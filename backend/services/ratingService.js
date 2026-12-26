@@ -69,26 +69,9 @@ function buildBadges(userRole, stats, rating) {
   return badges;
 }
 
-async function getCandidateRatingData(userId) {
-  const [applications, projectMembers] = await Promise.all([
-    prisma.application.findMany({
-      where: { user_id: userId },
-      include: {
-        vacancy: { include: { project: true } },
-        interviews: {
-          include: { result: true },
-          orderBy: { round_number: 'asc' },
-        },
-      },
-      orderBy: { created_at: 'desc' },
-    }),
-    prisma.projectMember.findMany({
-      where: { user_id: userId },
-    }),
-  ]);
-
+function buildCandidateRatingData(applications, projectMembers) {
   const memberRoleByProject = new Map(
-    projectMembers.map((member) => [member.project_id, member.role_in_project]),
+    (projectMembers || []).map((member) => [member.project_id, member.role_in_project]),
   );
 
   const scoredInterviews = applications
@@ -132,6 +115,29 @@ async function getCandidateRatingData(userId) {
     ? round((averageScore * 0.7) + ((recommendationAverage ?? averageScore) * 0.3))
     : null;
 
+  const projectEntries = new Map();
+
+  for (const application of applications) {
+    const project = application.vacancy.project;
+    const existing = projectEntries.get(project.project_id);
+    const isAccepted = application.status === 'ACCEPTED';
+
+    if (!existing) {
+      projectEntries.set(project.project_id, {
+        project_id: project.project_id,
+        name: project.name,
+        relationship: isAccepted ? 'member' : 'application',
+        role_in_project: memberRoleByProject.get(project.project_id)
+          || (isAccepted ? application.vacancy.title : null),
+      });
+    } else if (isAccepted) {
+      existing.relationship = 'member';
+      existing.role_in_project = existing.role_in_project
+        || memberRoleByProject.get(project.project_id)
+        || application.vacancy.title;
+    }
+  }
+
   return {
     stats,
     rating: {
@@ -144,40 +150,16 @@ async function getCandidateRatingData(userId) {
       .sort((left, right) => new Date(right.completed_at) - new Date(left.completed_at))
       .slice(0, 8)
       .map((entry) => ({
-      score: entry.score,
-      project_name: entry.project_name,
-      vacancy_title: entry.vacancy_title,
-      completed_at: entry.completed_at,
-    })),
-    projects: [...new Map(
-      applications.map((application) => [
-        application.vacancy.project.project_id,
-        {
-          project_id: application.vacancy.project.project_id,
-          name: application.vacancy.project.name,
-          relationship: application.status === 'accepted' ? 'member' : 'application',
-          role_in_project: memberRoleByProject.get(application.vacancy.project.project_id)
-            || (application.status === 'ACCEPTED' ? application.vacancy.title : null),
-        },
-      ]),
-    ).values()],
+        score: entry.score,
+        project_name: entry.project_name,
+        vacancy_title: entry.vacancy_title,
+        completed_at: entry.completed_at,
+      })),
+    projects: [...projectEntries.values()],
   };
 }
 
-async function getInterviewerRatingData(userId) {
-  const interviews = await prisma.interview.findMany({
-    where: { interviewer_id: userId },
-    include: {
-      result: true,
-      application: {
-        include: {
-          vacancy: { include: { project: true } },
-        },
-      },
-    },
-    orderBy: { updated_at: 'desc' },
-  });
-
+function buildInterviewerRatingData(interviews) {
   const completedWithResults = interviews.filter(
     (interview) => isInterviewFinalized(interview.status) && interview.result,
   );
@@ -207,11 +189,11 @@ async function getInterviewerRatingData(userId) {
       .sort((left, right) => new Date(right.updated_at) - new Date(left.updated_at))
       .slice(0, 8)
       .map((interview) => ({
-      score: interview.result.score,
-      project_name: interview.application.vacancy.project.name,
-      vacancy_title: interview.application.vacancy.title,
-      completed_at: interview.updated_at,
-    })),
+        score: interview.result.score,
+        project_name: interview.application.vacancy.project.name,
+        vacancy_title: interview.application.vacancy.title,
+        completed_at: interview.updated_at,
+      })),
     projects: [...new Map(
       interviews.map((interview) => [
         interview.application.vacancy.project.project_id,
@@ -225,20 +207,7 @@ async function getInterviewerRatingData(userId) {
   };
 }
 
-async function getProjectManagerRatingData(userId) {
-  const projects = await prisma.project.findMany({
-    where: { owner_id: userId },
-    include: {
-      vacancies: {
-        include: {
-          applications: true,
-        },
-      },
-      projectMembers: true,
-    },
-    orderBy: { project_id: 'asc' },
-  });
-
+function buildProjectManagerRatingData(projects) {
   const allApplications = projects.flatMap(
     (project) => project.vacancies.flatMap((vacancy) => vacancy.applications),
   );
@@ -286,26 +255,133 @@ async function getProjectManagerRatingData(userId) {
   };
 }
 
-async function calculateUserRating(user) {
-  let data;
+function groupBy(items, key) {
+  const groups = new Map();
 
-  if (user.role === 'INTERVIEWER') {
-    data = await getInterviewerRatingData(user.user_id);
-  } else if (user.role === 'PROJECT_MANAGER') {
-    data = await getProjectManagerRatingData(user.user_id);
-  } else {
-    data = await getCandidateRatingData(user.user_id);
+  for (const item of items) {
+    const value = item[key];
+
+    if (!groups.has(value)) {
+      groups.set(value, []);
+    }
+
+    groups.get(value).push(item);
   }
 
-  return {
-    ...data.rating,
-    badges: buildBadges(user.role, data.stats, data.rating),
-    statistics: data.stats,
-    history: data.history,
-    projects: data.projects,
-  };
+  return groups;
+}
+
+async function calculateUserRatings(users) {
+  const uniqueUsers = new Map();
+
+  for (const user of users || []) {
+    if (user?.user_id && !uniqueUsers.has(user.user_id)) {
+      uniqueUsers.set(user.user_id, user);
+    }
+  }
+
+  const result = new Map();
+
+  if (!uniqueUsers.size) {
+    return result;
+  }
+
+  const allUsers = [...uniqueUsers.values()];
+  const candidateIds = allUsers.filter((user) => user.role === 'CANDIDATE').map((user) => user.user_id);
+  const interviewerIds = allUsers.filter((user) => user.role === 'INTERVIEWER').map((user) => user.user_id);
+  const managerIds = allUsers.filter((user) => user.role === 'PROJECT_MANAGER').map((user) => user.user_id);
+
+  const [
+    candidateApplications,
+    candidateMemberships,
+    interviewerInterviews,
+    managerProjects,
+  ] = await Promise.all([
+    candidateIds.length
+      ? prisma.application.findMany({
+          where: { user_id: { in: candidateIds } },
+          include: {
+            vacancy: { include: { project: true } },
+            interviews: {
+              include: { result: true },
+              orderBy: { round_number: 'asc' },
+            },
+          },
+          orderBy: { created_at: 'desc' },
+        })
+      : [],
+    candidateIds.length
+      ? prisma.projectMember.findMany({
+          where: { user_id: { in: candidateIds } },
+        })
+      : [],
+    interviewerIds.length
+      ? prisma.interview.findMany({
+          where: { interviewer_id: { in: interviewerIds } },
+          include: {
+            result: true,
+            application: {
+              include: {
+                vacancy: { include: { project: true } },
+              },
+            },
+          },
+          orderBy: { updated_at: 'desc' },
+        })
+      : [],
+    managerIds.length
+      ? prisma.project.findMany({
+          where: { owner_id: { in: managerIds } },
+          include: {
+            vacancies: {
+              include: {
+                applications: true,
+              },
+            },
+            projectMembers: true,
+          },
+          orderBy: { project_id: 'asc' },
+        })
+      : [],
+  ]);
+
+  const applicationsByUser = groupBy(candidateApplications, 'user_id');
+  const membershipsByUser = groupBy(candidateMemberships, 'user_id');
+  const interviewsByUser = groupBy(interviewerInterviews, 'interviewer_id');
+  const projectsByOwner = groupBy(managerProjects, 'owner_id');
+
+  for (const user of allUsers) {
+    let data;
+
+    if (user.role === 'INTERVIEWER') {
+      data = buildInterviewerRatingData(interviewsByUser.get(user.user_id) || []);
+    } else if (user.role === 'PROJECT_MANAGER') {
+      data = buildProjectManagerRatingData(projectsByOwner.get(user.user_id) || []);
+    } else {
+      data = buildCandidateRatingData(
+        applicationsByUser.get(user.user_id) || [],
+        membershipsByUser.get(user.user_id) || [],
+      );
+    }
+
+    result.set(user.user_id, {
+      ...data.rating,
+      badges: buildBadges(user.role, data.stats, data.rating),
+      statistics: data.stats,
+      history: data.history,
+      projects: data.projects,
+    });
+  }
+
+  return result;
+}
+
+async function calculateUserRating(user) {
+  const ratings = await calculateUserRatings([user]);
+  return ratings.get(user.user_id);
 }
 
 module.exports = {
   calculateUserRating,
+  calculateUserRatings,
 };

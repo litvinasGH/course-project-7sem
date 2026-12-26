@@ -1,12 +1,13 @@
 const projectMemberService = require('../services/projectMemberService');
 
 async function getProjectMembers(req, res) {
-  const members = await projectMemberService.getProjectMembers(
+  const result = await projectMemberService.getProjectMembers(
     req.params.projectId,
     req.user,
+    req.query,
   );
 
-  res.json({ members });
+  res.json({ members: result.items, pagination: result.pagination });
 }
 
 async function addProjectMember(req, res) {

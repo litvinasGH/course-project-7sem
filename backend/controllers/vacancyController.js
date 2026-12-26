@@ -1,17 +1,17 @@
 const vacancyService = require('../services/vacancyService');
 
 async function searchVacancies(req, res) {
-  const vacancies = await vacancyService.searchVacancies(req.query, req.user);
-  res.json({ vacancies });
+  const result = await vacancyService.searchVacancies(req.query, req.user);
+  res.json({ vacancies: result.items, pagination: result.pagination });
 }
 
 async function getProjectVacancies(req, res) {
-  const vacancies = await vacancyService.getProjectVacancies(
+  const result = await vacancyService.getProjectVacancies(
     req.params.projectId,
     req.user,
     req.query,
   );
-  res.json({ vacancies });
+  res.json({ vacancies: result.items, pagination: result.pagination });
 }
 
 async function getVacancy(req, res) {

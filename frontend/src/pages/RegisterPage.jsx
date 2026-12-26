@@ -95,7 +95,7 @@ export default function RegisterPage() {
             value={form.password}
             onChange={updateField}
             autoComplete="new-password"
-            minLength={6}
+            minLength={8}
             required
           />
         </Field>

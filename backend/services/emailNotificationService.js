@@ -22,7 +22,6 @@ async function safeSend(recipient, templateBuilder) {
     });
   } catch (err) {
     logger.error('notification_email_failed', {
-      email: recipient.email,
       message: err.message,
     });
   }
@@ -41,6 +40,17 @@ async function sendPasswordResetEmail(user, rawToken) {
   await safeSend(user, () => templates.passwordResetEmail({
     name: user.name,
     resetUrl,
+  }));
+}
+
+async function sendEmailChangeEmail(user, newEmail, rawToken) {
+  const verifyUrl = appUrl(`/verify-email?token=${encodeURIComponent(rawToken)}`);
+  const recipient = { ...user, email: newEmail };
+
+  await safeSend(recipient, () => templates.emailChangeEmail({
+    name: user.name,
+    newEmail,
+    verifyUrl,
   }));
 }
 
@@ -114,6 +124,7 @@ async function notifyProjectMemberAdded({ memberUser, project, roleInProject }) 
 module.exports = {
   sendVerificationEmail,
   sendPasswordResetEmail,
+  sendEmailChangeEmail,
   notifyInterviewAssigned,
   notifyInterviewScheduled,
   notifyNewApplication,

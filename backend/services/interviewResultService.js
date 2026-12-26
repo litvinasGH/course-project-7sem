@@ -2,8 +2,9 @@ const prisma = require('../db');
 const AppError = require('../utils/appError');
 const { formatInterviewResult } = require('../utils/formatters');
 const { assertProjectOwner } = require('../utils/authorization');
-const { isInterviewEvaluationPending } = require('../utils/interviewHelpers');
+const { isInterviewEvaluationPending, isInterviewFinalized } = require('../utils/interviewHelpers');
 const logger = require('../utils/logger');
+const { recordApplicationEvent } = require('./applicationHistoryService');
 
 const resultInclude = {
   interview: {
@@ -98,12 +99,12 @@ async function createResult(interviewId, data, interviewer) {
 
   ensureAssignedInterviewer(interview, interviewer);
 
-  if (!isInterviewEvaluationPending(interview.status)) {
-    throw new AppError('Interview must be completed before result can be created', 400);
-  }
-
   if (interview.result) {
     throw new AppError('Interview already has a result', 409);
+  }
+
+  if (!isInterviewEvaluationPending(interview.status)) {
+    throw new AppError('Interview must be completed before result can be created', 400);
   }
 
   try {
@@ -123,12 +124,27 @@ async function createResult(interviewId, data, interviewer) {
         data: { status: 'COMPLETED' },
       });
 
+      const applicationStatus = interview.application.status;
       if (data.recommendation === 'ADDITIONAL_INTERVIEW') {
         await tx.application.update({
           where: { application_id: interview.application_id },
           data: { status: 'ADDITIONAL_INTERVIEW_REQUIRED' },
         });
       }
+      await recordApplicationEvent({
+        applicationId: interview.application_id,
+        actorUserId: interviewer.user_id,
+        type: 'interview_result_created',
+        fromStatus: applicationStatus,
+        toStatus: data.recommendation === 'ADDITIONAL_INTERVIEW'
+          ? 'ADDITIONAL_INTERVIEW_REQUIRED'
+          : applicationStatus,
+        details: {
+          interview_id: interviewId,
+          score: data.score,
+          recommendation: data.recommendation,
+        },
+      }, tx);
 
       return createdResult;
     });
@@ -141,7 +157,7 @@ async function createResult(interviewId, data, interviewer) {
       recommendation: result.recommendation,
     });
 
-    return formatInterviewResult(result);
+    return formatInterviewResult(result, { includeContacts: true });
   } catch (err) {
     if (err.code === 'P2002') {
       throw new AppError('Interview already has a result', 409);
@@ -156,8 +172,8 @@ async function updateResult(interviewId, data, interviewer) {
 
   ensureAssignedInterviewer(interview, interviewer);
 
-  if (!isInterviewEvaluationPending(interview.status)) {
-    throw new AppError('Only completed interview result can be updated', 400);
+  if (!isInterviewFinalized(interview.status)) {
+    throw new AppError('Only a finalized interview result can be updated', 400);
   }
 
   if (!interview.result) {
@@ -180,12 +196,42 @@ async function updateResult(interviewId, data, interviewer) {
       data: { status: 'COMPLETED' },
     });
 
-    if (data.recommendation === 'ADDITIONAL_INTERVIEW') {
+    const applicationStatus = interview.application?.status;
+    const isFinalDecision = ['ACCEPTED', 'REJECTED', 'WITHDRAWN'].includes(applicationStatus);
+
+    if (!isFinalDecision && data.recommendation === 'ADDITIONAL_INTERVIEW') {
       await tx.application.update({
         where: { application_id: interview.application_id },
         data: { status: 'ADDITIONAL_INTERVIEW_REQUIRED' },
       });
+    } else if (
+      !isFinalDecision
+      && interview.result.recommendation === 'ADDITIONAL_INTERVIEW'
+      && applicationStatus === 'ADDITIONAL_INTERVIEW_REQUIRED'
+    ) {
+      await tx.application.update({
+        where: { application_id: interview.application_id },
+        data: { status: 'INTERVIEW_COMPLETED' },
+      });
     }
+    await recordApplicationEvent({
+      applicationId: interview.application_id,
+      actorUserId: interviewer.user_id,
+      type: 'interview_result_updated',
+      fromStatus: applicationStatus,
+      toStatus: !isFinalDecision && data.recommendation === 'ADDITIONAL_INTERVIEW'
+        ? 'ADDITIONAL_INTERVIEW_REQUIRED'
+        : (!isFinalDecision
+          && interview.result.recommendation === 'ADDITIONAL_INTERVIEW'
+          && applicationStatus === 'ADDITIONAL_INTERVIEW_REQUIRED'
+          ? 'INTERVIEW_COMPLETED'
+          : applicationStatus),
+      details: {
+        interview_id: interviewId,
+        score: data.score,
+        recommendation: data.recommendation,
+      },
+    }, tx);
 
     return updatedResult;
   });
@@ -198,7 +244,7 @@ async function updateResult(interviewId, data, interviewer) {
     recommendation: result.recommendation,
   });
 
-  return formatInterviewResult(result);
+  return formatInterviewResult(result, { includeContacts: true });
 }
 
 async function getResultByInterview(interviewId, user) {
@@ -213,7 +259,7 @@ async function getResultByInterview(interviewId, user) {
 
   ensureCanViewResult(result, user);
 
-  return formatInterviewResult(result);
+  return formatInterviewResult(result, { includeContacts: true });
 }
 
 async function getResultByApplication(applicationId, user) {
@@ -248,7 +294,9 @@ async function getResultByApplication(applicationId, user) {
     throw new AppError('Interview result not found', 404);
   }
 
-  return formatInterviewResult(interviewWithResult.result);
+  return formatInterviewResult(interviewWithResult.result, {
+    includeContacts: user.role !== 'CANDIDATE',
+  });
 }
 
 module.exports = {

@@ -11,22 +11,32 @@ function formatEnum(value) {
 
 function formatUser(user) {
   const usesPassword = Boolean(user.password_hash);
-  const emailVerified = usesPassword ? Boolean(user.email_verified) : true;
 
+  return {
+    user_id: user.user_id,
+    name: user.name,
+    email: user.email,
+    pending_email: user.pending_email || null,
+    role: formatEnum(user.role),
+    avatar_url: user.avatar_url || null,
+    bio: user.bio || null,
+    github_username: user.github_username || null,
+    contacts: formatUserContacts(user),
+    email_verified: Boolean(user.email_verified),
+    uses_password: usesPassword,
+    onboarding_completed: Boolean(user.onboarding_completed),
+    created_at: user.created_at,
+    updated_at: user.updated_at,
+  };
+}
+
+function formatUserSummary(user) {
   return {
     user_id: user.user_id,
     name: user.name,
     email: user.email,
     role: formatEnum(user.role),
     avatar_url: user.avatar_url || null,
-    bio: user.bio || null,
-    github_username: user.github_username || null,
-    contacts: formatUserContacts(user),
-    email_verified: emailVerified,
-    uses_password: usesPassword,
-    onboarding_completed: Boolean(user.onboarding_completed),
-    created_at: user.created_at,
-    updated_at: user.updated_at,
   };
 }
 
@@ -38,14 +48,16 @@ function formatPublicUser(user) {
     avatar_url: user.avatar_url || null,
     bio: user.bio || null,
     github_username: user.github_username || null,
-    contact_summary: formatPublicContactSummary(user),
     created_at: user.created_at,
   };
 }
 
 function formatPublicProfile(user, rating) {
   return {
-    user: formatPublicUser(user),
+    user: {
+      ...formatPublicUser(user),
+      contact_summary: formatPublicContactSummary(user),
+    },
     rating: {
       value: rating.value,
       average_score: rating.average_score,
@@ -60,6 +72,19 @@ function formatPublicProfile(user, rating) {
   };
 }
 
+function formatTag(tag) {
+  const slug = tag.slug || tag.name;
+  const label = tag.display_name || tag.displayName || tag.name || slug;
+
+  return {
+    tag_id: tag.tag_id,
+    name: slug,
+    slug,
+    label,
+    display_name: label,
+  };
+}
+
 function formatProjectTags(project) {
   if (!Array.isArray(project?.tags)) {
     return [];
@@ -68,12 +93,8 @@ function formatProjectTags(project) {
   return project.tags
     .map((entry) => entry.tag)
     .filter(Boolean)
-    .map((tag) => ({
-      tag_id: tag.tag_id,
-      name: tag.name,
-      label: tag.name,
-    }))
-    .sort((left, right) => left.name.localeCompare(right.name));
+    .map(formatTag)
+    .sort((left, right) => left.label.localeCompare(right.label));
 }
 
 function formatProject(project) {
@@ -85,7 +106,7 @@ function formatProject(project) {
     description: project.description,
     cover_image_url: project.cover_image_url || null,
     owner_id: project.owner_id,
-    owner: project.owner ? formatUser(project.owner) : undefined,
+    owner: project.owner ? formatPublicUser(project.owner) : undefined,
     tags: formatProjectTags(project),
     open_vacancy_count: openVacancies.length,
     created_at: project.created_at,
@@ -101,12 +122,8 @@ function formatVacancyTags(vacancy) {
   return vacancy.tags
     .map((entry) => entry.tag)
     .filter(Boolean)
-    .map((tag) => ({
-      tag_id: tag.tag_id,
-      name: tag.name,
-      label: tag.name,
-    }))
-    .sort((left, right) => left.name.localeCompare(right.name));
+    .map(formatTag)
+    .sort((left, right) => left.label.localeCompare(right.label));
 }
 
 function formatVacancyContacts(vacancy) {
@@ -157,7 +174,7 @@ function formatInterview(interview, options = {}) {
     interviewer_id: interview.interviewer_id,
     date: interview.date,
     status: formatEnum(interview.status),
-    interviewer: interview.interviewer ? formatUser(interview.interviewer) : undefined,
+    interviewer: interview.interviewer ? formatPublicUser(interview.interviewer) : undefined,
     result: formatInterviewResultBrief(interview.result),
     created_at: interview.created_at,
     updated_at: interview.updated_at,
@@ -179,7 +196,7 @@ function formatInterview(interview, options = {}) {
       vacancy: interview.application.vacancy
         ? formatVacancy(interview.application.vacancy)
         : undefined,
-      candidate: candidate ? formatUser(candidate) : undefined,
+      candidate: candidate ? formatPublicUser(candidate) : undefined,
     };
   }
 
@@ -195,6 +212,9 @@ function formatApplication(application, options = {}) {
     includeApplication: false,
     candidate: application.user,
   };
+  const candidate = application.user
+    ? (options.includeCandidatePrivate ? formatUser(application.user) : formatPublicUser(application.user))
+    : undefined;
 
   return {
     application_id: application.application_id,
@@ -205,8 +225,17 @@ function formatApplication(application, options = {}) {
     decision_comment: application.decision_comment,
     decision_at: application.decision_at,
     vacancy: application.vacancy ? formatVacancy(application.vacancy) : undefined,
-    candidate: application.user ? formatUser(application.user) : undefined,
+    candidate,
     interviews: interviews.map((interview) => formatInterview(interview, interviewOptions)),
+    history: (application.events || []).map((event) => ({
+      event_id: event.event_id,
+      type: event.event_type,
+      from_status: event.from_status ? formatEnum(event.from_status) : null,
+      to_status: event.to_status ? formatEnum(event.to_status) : null,
+      details: event.details || null,
+      actor: event.actor ? formatPublicUser(event.actor) : null,
+      created_at: event.created_at,
+    })),
     interview: activeInterview
       ? formatInterview(activeInterview, interviewOptions)
       : (latestInterview ? formatInterview(latestInterview, interviewOptions) : undefined),
@@ -225,7 +254,7 @@ function formatProjectMember(member, rating = null) {
     project_id: member.project_id,
     user_id: member.user_id,
     role_in_project: member.role_in_project,
-    user: member.user ? formatUser(member.user) : undefined,
+    user: member.user ? formatPublicUser(member.user) : undefined,
     rating: rating
       ? {
           value: rating.value,
@@ -239,7 +268,7 @@ function formatProjectMember(member, rating = null) {
   };
 }
 
-function formatInterviewResult(result) {
+function formatInterviewResult(result, options = {}) {
   return {
     result_id: result.result_id,
     interview_id: result.interview_id,
@@ -247,7 +276,10 @@ function formatInterviewResult(result) {
     comment: result.comment,
     recommendation: formatEnum(result.recommendation),
     interview: result.interview
-      ? formatInterview(result.interview, { includeApplication: true, includeContacts: true })
+      ? formatInterview(result.interview, {
+        includeApplication: true,
+        includeContacts: Boolean(options.includeContacts),
+      })
       : undefined,
     created_at: result.created_at,
     updated_at: result.updated_at,
@@ -256,8 +288,10 @@ function formatInterviewResult(result) {
 
 module.exports = {
   formatUser,
+  formatUserSummary,
   formatPublicUser,
   formatPublicProfile,
+  formatTag,
   formatProject,
   formatVacancy,
   formatApplication,

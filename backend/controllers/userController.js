@@ -2,13 +2,14 @@ const userService = require('../services/userService');
 const publicProfileService = require('../services/publicProfileService');
 
 async function searchUsers(req, res) {
-  const users = await userService.searchUsers(req.query.q, {
+  const result = await userService.searchUsers(req.query.q, {
     role: req.query.role,
     limit: req.query.limit,
+    offset: req.query.offset,
     excludeUserId: req.user.user_id,
   });
 
-  res.json({ users });
+  res.json({ users: result.items, pagination: result.pagination });
 }
 
 async function getPublicProfile(req, res) {

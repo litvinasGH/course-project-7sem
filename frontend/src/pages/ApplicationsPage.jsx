@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import Alert from '../components/Alert.jsx';
+import ApplicationHistory from '../components/ApplicationHistory.jsx';
+import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import InterviewContacts from '../components/InterviewContacts.jsx';
 import InterviewReadOnlyPanel from '../components/InterviewReadOnlyPanel.jsx';
+import Pagination from '../components/Pagination.jsx';
 import ProjectCover from '../components/ProjectCover.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import { EmptyState, LoadingState, PageHeader } from '../components/StateBlock.jsx';
@@ -10,6 +13,7 @@ import { applicationApi } from '../api/endpoints';
 import { useTranslation } from '../hooks/useTranslation';
 import { asArray, formatDateTime } from '../utils/data';
 import { statusLabel } from '../utils/labels';
+import { DEFAULT_PAGE_LIMIT, normalizePagination } from '../utils/pagination';
 import { logger } from '../utils/logger';
 
 function getApplicationInterviews(application) {
@@ -27,18 +31,26 @@ function getApplicationInterviews(application) {
 export default function ApplicationsPage() {
   const { t, locale } = useTranslation();
   const [applications, setApplications] = useState([]);
+  const [pagination, setPagination] = useState(() => normalizePagination(null));
+  const [offset, setOffset] = useState(0);
   const [results, setResults] = useState({});
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadingResultId, setLoadingResultId] = useState(null);
+  const [withdrawTarget, setWithdrawTarget] = useState(null);
+  const [withdrawing, setWithdrawing] = useState(false);
 
   async function loadApplications() {
     setLoading(true);
     setError('');
 
     try {
-      const { data } = await applicationApi.mine();
+      const { data } = await applicationApi.mine({
+        limit: DEFAULT_PAGE_LIMIT,
+        offset,
+      });
       setApplications(asArray(data.applications));
+      setPagination(normalizePagination(data.pagination));
     } catch (err) {
       const text = getApiError(err, t);
       logger.error('my_applications_load_failed', { message: text });
@@ -50,7 +62,7 @@ export default function ApplicationsPage() {
 
   useEffect(() => {
     loadApplications();
-  }, []);
+  }, [offset]);
 
   async function loadResult(applicationId) {
     setLoadingResultId(applicationId);
@@ -71,6 +83,37 @@ export default function ApplicationsPage() {
       }));
     } finally {
       setLoadingResultId(null);
+    }
+  }
+
+  async function withdrawApplication() {
+    if (!withdrawTarget) {
+      return;
+    }
+
+    setWithdrawing(true);
+    setError('');
+
+    try {
+      const { data } = await applicationApi.withdraw(withdrawTarget.application_id);
+      setApplications((current) => current.map((application) => (
+        application.application_id === data.application.application_id
+          ? data.application
+          : application
+      )));
+      setWithdrawTarget(null);
+      logger.action('application_withdrawn', {
+        application_id: data.application.application_id,
+      });
+    } catch (err) {
+      const text = getApiError(err, t);
+      logger.error('application_withdraw_failed', {
+        application_id: withdrawTarget.application_id,
+        message: text,
+      });
+      setError(text);
+    } finally {
+      setWithdrawing(false);
     }
   }
 
@@ -184,6 +227,8 @@ export default function ApplicationsPage() {
                   </div>
                 ) : null}
 
+                <ApplicationHistory history={application.history} locale={locale} />
+
                 <button
                   className="button secondary"
                   type="button"
@@ -207,6 +252,17 @@ export default function ApplicationsPage() {
                     <p>{result.comment || t('common.noComment')}</p>
                   </div>
                 )}
+
+                {!['accepted', 'rejected', 'withdrawn'].includes(application.status) ? (
+                  <button
+                    className="button danger"
+                    type="button"
+                    disabled={withdrawing}
+                    onClick={() => setWithdrawTarget(application)}
+                  >
+                    {t('applications.withdraw')}
+                  </button>
+                ) : null}
               </article>
             );
           })}
@@ -216,6 +272,24 @@ export default function ApplicationsPage() {
           {t('applications.emptyDescription')}
         </EmptyState>
       )}
+
+      {!loading ? (
+        <Pagination pagination={pagination} onChange={setOffset} />
+      ) : null}
+
+      <ConfirmDialog
+        open={Boolean(withdrawTarget)}
+        title={t('applications.withdrawTitle')}
+        description={t('applications.withdrawDescription')}
+        confirmLabel={t('applications.withdraw')}
+        busy={withdrawing}
+        onConfirm={withdrawApplication}
+        onCancel={() => {
+          if (!withdrawing) {
+            setWithdrawTarget(null);
+          }
+        }}
+      />
     </section>
   );
 }

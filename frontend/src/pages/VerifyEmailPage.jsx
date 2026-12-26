@@ -13,7 +13,7 @@ export default function VerifyEmailPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { establishSession } = useAuth();
+  const { applyUser } = useAuth();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -29,7 +29,7 @@ export default function VerifyEmailPage() {
     async function verify() {
       try {
         const { data } = await authApi.verifyEmail(token);
-        await establishSession(data.token);
+        applyUser(data.user);
         const user = data.user;
 
         if (needsOnboarding(user)) {
@@ -44,7 +44,7 @@ export default function VerifyEmailPage() {
     }
 
     verify();
-  }, [searchParams, t, navigate, establishSession]);
+  }, [applyUser, searchParams, t, navigate]);
 
   if (loading) {
     return <LoadingState>{t('auth.verify.verifying')}</LoadingState>;

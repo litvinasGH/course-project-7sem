@@ -9,6 +9,8 @@ const {
 } = require('../utils/interviewHelpers');
 const { syncProjectMembers } = require('./projectMemberSyncService');
 const { notifyNewApplication, notifyApplicationDecision } = require('./emailNotificationService');
+const { recordApplicationEvent } = require('./applicationHistoryService');
+const { parseListQuery, buildPrismaOrderBy, buildPaginationMeta } = require('../utils/listQuery');
 const logger = require('../utils/logger');
 
 const applicationInclude = {
@@ -29,6 +31,10 @@ const applicationInclude = {
       result: true,
     },
     orderBy: { round_number: 'asc' },
+  },
+  events: {
+    include: { actor: true },
+    orderBy: [{ created_at: 'asc' }, { event_id: 'asc' }],
   },
 };
 
@@ -60,13 +66,22 @@ async function applyToVacancy(vacancyId, user, contactData = {}) {
   }
 
   try {
-    const application = await prisma.application.create({
-      data: {
-        user_id: updatedUser.user_id,
-        vacancy_id: vacancyId,
-        status: 'SUBMITTED',
-      },
-      include: applicationInclude,
+    const application = await prisma.$transaction(async (tx) => {
+      const created = await tx.application.create({
+        data: {
+          user_id: updatedUser.user_id,
+          vacancy_id: vacancyId,
+          status: 'SUBMITTED',
+        },
+        include: applicationInclude,
+      });
+      await recordApplicationEvent({
+        applicationId: created.application_id,
+        actorUserId: updatedUser.user_id,
+        type: 'application_submitted',
+        toStatus: 'SUBMITTED',
+      }, tx);
+      return created;
     });
 
     logger.action('application_created', {
@@ -84,7 +99,7 @@ async function applyToVacancy(vacancyId, user, contactData = {}) {
       });
     }
 
-    return formatApplication(application);
+    return formatApplication(application, { includeCandidatePrivate: true });
   } catch (err) {
     if (err.code === 'P2002') {
       logger.warn('application_create_failed', {
@@ -100,31 +115,59 @@ async function applyToVacancy(vacancyId, user, contactData = {}) {
   }
 }
 
-async function getMyApplications(userId) {
-  const applications = await prisma.application.findMany({
-    where: { user_id: userId },
-    include: applicationInclude,
-    orderBy: {
-      application_id: 'desc',
-    },
-  });
+async function getMyApplications(userId, query = {}) {
+  const filters = parseListQuery(query, { defaultSort: 'newest' });
+  const where = { user_id: userId };
+  const [applications, total] = await Promise.all([
+    prisma.application.findMany({
+      where,
+      include: applicationInclude,
+      orderBy: buildPrismaOrderBy(filters.sort, {
+        name: 'application_id',
+        title: 'application_id',
+      }, 'application_id'),
+      skip: filters.offset,
+      take: filters.limit,
+    }),
+    prisma.application.count({ where }),
+  ]);
 
-  return applications.map((application) => formatApplication(application, { includeContacts: true }));
+  return {
+    items: applications.map((application) => formatApplication(application, {
+      includeContacts: true,
+      includeCandidatePrivate: true,
+    })),
+    pagination: buildPaginationMeta(total, filters.limit, filters.offset, applications.length),
+  };
 }
 
-async function getVacancyApplications(vacancyId, user) {
+async function getVacancyApplications(vacancyId, user, query = {}) {
   const vacancy = await getVacancyWithProjectOrThrow(vacancyId);
   assertVacancyManageable(vacancy, user);
 
-  const applications = await prisma.application.findMany({
-    where: { vacancy_id: vacancyId },
-    include: applicationInclude,
-    orderBy: {
-      application_id: 'desc',
-    },
-  });
+  const filters = parseListQuery(query, { defaultSort: 'newest' });
+  const where = { vacancy_id: vacancyId };
+  const [applications, total] = await Promise.all([
+    prisma.application.findMany({
+      where,
+      include: applicationInclude,
+      orderBy: buildPrismaOrderBy(filters.sort, {
+        name: 'application_id',
+        title: 'application_id',
+      }, 'application_id'),
+      skip: filters.offset,
+      take: filters.limit,
+    }),
+    prisma.application.count({ where }),
+  ]);
 
-  return applications.map((application) => formatApplication(application, { includeContacts: true }));
+  return {
+    items: applications.map((application) => formatApplication(application, {
+      includeContacts: true,
+      includeCandidatePrivate: true,
+    })),
+    pagination: buildPaginationMeta(total, filters.limit, filters.offset, applications.length),
+  };
 }
 
 async function makeDecision(applicationId, data, projectManager) {
@@ -160,15 +203,25 @@ async function makeDecision(applicationId, data, projectManager) {
   }
 
   if (data.status === 'ADDITIONAL_INTERVIEW_REQUIRED') {
-    const updatedApplication = await prisma.application.update({
-      where: { application_id: applicationId },
-      data: {
-        status: 'ADDITIONAL_INTERVIEW_REQUIRED',
-        decision_comment: data.comment,
-        decision_by: null,
-        decision_at: null,
-      },
-      include: applicationInclude,
+    const updatedApplication = await prisma.$transaction(async (tx) => {
+      const updated = await tx.application.update({
+        where: { application_id: applicationId },
+        data: {
+          status: 'ADDITIONAL_INTERVIEW_REQUIRED',
+          decision_comment: data.comment,
+          decision_by: null,
+          decision_at: null,
+        },
+        include: applicationInclude,
+      });
+      await recordApplicationEvent({
+        applicationId,
+        actorUserId: projectManager.user_id,
+        type: 'additional_interview_requested',
+        fromStatus: application.status,
+        toStatus: 'ADDITIONAL_INTERVIEW_REQUIRED',
+      }, tx);
+      return updated;
     });
 
     logger.action('application_additional_interview_requested', {
@@ -183,18 +236,29 @@ async function makeDecision(applicationId, data, projectManager) {
       comment: updatedApplication.decision_comment,
     });
 
-    return formatApplication(updatedApplication, { includeContacts: true });
+    return formatApplication(updatedApplication, { includeContacts: true, includeCandidatePrivate: true });
   }
 
-  const updatedApplication = await prisma.application.update({
-    where: { application_id: applicationId },
-    data: {
-      status: data.status,
-      decision_by: projectManager.user_id,
-      decision_comment: data.comment,
-      decision_at: new Date(),
-    },
-    include: applicationInclude,
+  const updatedApplication = await prisma.$transaction(async (tx) => {
+    const updated = await tx.application.update({
+      where: { application_id: applicationId },
+      data: {
+        status: data.status,
+        decision_by: projectManager.user_id,
+        decision_comment: data.comment,
+        decision_at: new Date(),
+      },
+      include: applicationInclude,
+    });
+    await recordApplicationEvent({
+      applicationId,
+      actorUserId: projectManager.user_id,
+      type: 'application_decision',
+      fromStatus: application.status,
+      toStatus: data.status,
+      details: data.comment ? { comment: data.comment } : undefined,
+    }, tx);
+    return updated;
   });
 
   if (data.status === 'ACCEPTED') {
@@ -224,7 +288,67 @@ async function makeDecision(applicationId, data, projectManager) {
     comment: updatedApplication.decision_comment,
   });
 
-  return formatApplication(updatedApplication, { includeContacts: true });
+  return formatApplication(updatedApplication, { includeContacts: true, includeCandidatePrivate: true });
+}
+
+async function withdrawApplication(applicationId, user) {
+  const application = await prisma.application.findUnique({
+    where: { application_id: applicationId },
+    include: { interviews: true },
+  });
+
+  if (!application) {
+    throw new AppError('Application not found', 404);
+  }
+
+  if (application.user_id !== user.user_id) {
+    throw new AppError('Candidate can withdraw only own application', 403);
+  }
+
+  if (['ACCEPTED', 'REJECTED', 'WITHDRAWN'].includes(application.status)) {
+    throw new AppError('A final application cannot be withdrawn', 400);
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.interview.updateMany({
+      where: {
+        application_id: applicationId,
+        status: { in: ['ASSIGNED', 'SCHEDULED', 'AWAITING_EVALUATION'] },
+      },
+      data: { status: 'CANCELED' },
+    });
+    await tx.application.update({
+      where: { application_id: applicationId },
+      data: {
+        status: 'WITHDRAWN',
+        decision_by: null,
+        decision_at: null,
+        decision_comment: null,
+      },
+    });
+    await recordApplicationEvent({
+      applicationId,
+      actorUserId: user.user_id,
+      type: 'application_withdrawn',
+      fromStatus: application.status,
+      toStatus: 'WITHDRAWN',
+    }, tx);
+  });
+
+  const withdrawn = await prisma.application.findUnique({
+    where: { application_id: applicationId },
+    include: applicationInclude,
+  });
+
+  logger.action('application_withdrawn', {
+    application_id: applicationId,
+    user_id: user.user_id,
+  });
+
+  return formatApplication(withdrawn, {
+    includeContacts: true,
+    includeCandidatePrivate: true,
+  });
 }
 
 module.exports = {
@@ -232,4 +356,5 @@ module.exports = {
   getMyApplications,
   getVacancyApplications,
   makeDecision,
+  withdrawApplication,
 };

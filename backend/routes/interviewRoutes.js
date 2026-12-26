@@ -3,12 +3,17 @@ const interviewController = require('../controllers/interviewController');
 const asyncHandler = require('../utils/asyncHandler');
 const { authenticate } = require('../middleware/authMiddleware');
 const { authorizeRoles } = require('../middleware/roleMiddleware');
-const { validateBody, validateParams } = require('../middleware/validationMiddleware');
+const {
+  validateBody,
+  validateParams,
+  validateQuery,
+} = require('../middleware/validationMiddleware');
 const {
   validateApplicationParams,
   validateInterviewParams,
   validateAssignInterviewBody,
   validateScheduleInterviewBody,
+  validateListSearchQuery,
 } = require('../utils/validators');
 
 const router = express.Router();
@@ -26,6 +31,7 @@ router.get(
   '/interviews/assigned/my',
   authenticate,
   authorizeRoles('INTERVIEWER'),
+  validateQuery(validateListSearchQuery),
   asyncHandler(interviewController.getMyAssignedInterviews),
 );
 

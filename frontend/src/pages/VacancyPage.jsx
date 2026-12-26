@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import Alert from '../components/Alert.jsx';
+import ApplicationHistory from '../components/ApplicationHistory.jsx';
 import ContactFields, { contactValuesFromUser, hasContactMethod } from '../components/ContactFields.jsx';
 import Field from '../components/Field.jsx';
 import UserLink from '../components/UserLink.jsx';
@@ -8,6 +9,7 @@ import GitHubLink from '../components/GitHubLink.jsx';
 import UserSearchSelect from '../components/UserSearchSelect.jsx';
 import InterviewReadOnlyPanel from '../components/InterviewReadOnlyPanel.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
+import Pagination from '../components/Pagination.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import VacancyForm, { vacancyFormFromVacancy, vacancyFormToPayload } from '../components/VacancyForm.jsx';
 import { LoadingState, PageHeader } from '../components/StateBlock.jsx';
@@ -18,6 +20,7 @@ import { useAuth } from '../hooks/useAuth.jsx';
 import { useTranslation } from '../hooks/useTranslation';
 import { asArray, compactText, formatDateTime } from '../utils/data';
 import { statusLabel } from '../utils/labels';
+import { DEFAULT_PAGE_LIMIT, normalizePagination } from '../utils/pagination';
 import { isCandidate, isManager, ownsProject } from '../utils/roles';
 import { logger } from '../utils/logger';
 
@@ -30,6 +33,8 @@ export default function VacancyPage() {
   const [vacancy, setVacancy] = useState(state?.vacancy || null);
   const [project, setProject] = useState(state?.project || state?.vacancy?.project || null);
   const [applications, setApplications] = useState([]);
+  const [applicationsPagination, setApplicationsPagination] = useState(() => normalizePagination(null));
+  const [applicationsOffset, setApplicationsOffset] = useState(0);
   const [loading, setLoading] = useState(!state?.vacancy);
   const [detailsError, setDetailsError] = useState('');
   const [message, setMessage] = useState('');
@@ -120,14 +125,6 @@ export default function VacancyPage() {
 
         if (!data.vacancy) {
           setDetailsError(t('vacancy.notFound'));
-          return;
-        }
-
-        if (isManager(user) && ownsProject(user, data.project)) {
-          const { data: appsData } = await vacancyApi.applications(id);
-          if (active) {
-            setApplications(asArray(appsData.applications));
-          }
         }
       } catch (err) {
         const text = getApiError(err, t);
@@ -150,6 +147,31 @@ export default function VacancyPage() {
     };
   }, [id, state, user?.user_id, user?.role, t]);
 
+  async function loadApplications() {
+    if (!canManage) {
+      return;
+    }
+
+    try {
+      const { data } = await vacancyApi.applications(id, {
+        limit: DEFAULT_PAGE_LIMIT,
+        offset: applicationsOffset,
+      });
+      setApplications(asArray(data.applications));
+      setApplicationsPagination(normalizePagination(data.pagination));
+    } catch (err) {
+      const text = getApiError(err, t);
+      logger.error('vacancy_applications_load_failed', { vacancy_id: id, message: text });
+      setError(text);
+    }
+  }
+
+  useEffect(() => {
+    if (canManage) {
+      loadApplications();
+    }
+  }, [id, canManage, applicationsOffset, t]);
+
   async function runAction(actionName, successMessage, action) {
     setError('');
     setMessage('');
@@ -161,8 +183,7 @@ export default function VacancyPage() {
       logger.action(`${actionName}_success`, { vacancy_id: id });
 
       if (canManage) {
-        const { data } = await vacancyApi.applications(id);
-        setApplications(asArray(data.applications));
+        await loadApplications();
       }
     } catch (err) {
       const text = getApiError(err, t);
@@ -435,6 +456,7 @@ export default function VacancyPage() {
                           ))}
                         </div>
                       ) : null}
+                      <ApplicationHistory history={application.history} locale={locale} />
                       </div>
                     </div>
 
@@ -532,6 +554,11 @@ export default function VacancyPage() {
           ) : (
             <p className="muted">{t('vacancy.noApplications')}</p>
           )}
+          <Pagination
+            pagination={applicationsPagination}
+            onChange={setApplicationsOffset}
+            disabled={Boolean(busyAction)}
+          />
         </div>
       )}
 

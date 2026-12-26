@@ -14,6 +14,8 @@ const {
   notifyInterviewAssigned,
   notifyInterviewScheduled,
 } = require('./emailNotificationService');
+const { parseListQuery, buildPrismaOrderBy, buildPaginationMeta } = require('../utils/listQuery');
+const { recordApplicationEvent } = require('./applicationHistoryService');
 const logger = require('../utils/logger');
 
 const FINAL_APPLICATION_STATUSES = new Set(['ACCEPTED', 'REJECTED', 'WITHDRAWN']);
@@ -120,7 +122,7 @@ async function assignInterviewer(applicationId, interviewerId, projectManager) {
         data: { status: 'INTERVIEW_ASSIGNED' },
       });
 
-      return tx.interview.create({
+      const created = await tx.interview.create({
         data: {
           application_id: applicationId,
           interviewer_id: interviewerId,
@@ -129,6 +131,15 @@ async function assignInterviewer(applicationId, interviewerId, projectManager) {
         },
         include: interviewInclude,
       });
+      await recordApplicationEvent({
+        applicationId,
+        actorUserId: projectManager.user_id,
+        type: 'interview_assigned',
+        fromStatus: application.status,
+        toStatus: 'INTERVIEW_ASSIGNED',
+        details: { interview_id: created.interview_id, round_number: roundNumber },
+      }, tx);
+      return created;
     });
 
     const projectId = application.vacancy.project.project_id;
@@ -167,21 +178,30 @@ async function assignInterviewer(applicationId, interviewerId, projectManager) {
   }
 }
 
-async function getAssignedInterviews(interviewerId) {
-  const interviews = await prisma.interview.findMany({
-    where: { interviewer_id: interviewerId },
-    include: interviewInclude,
-    orderBy: [
-      { created_at: 'desc' },
-      { round_number: 'desc' },
-      { interview_id: 'desc' },
-    ],
-  });
+async function getAssignedInterviews(interviewerId, query = {}) {
+  const filters = parseListQuery(query, { defaultSort: 'newest' });
+  const where = { interviewer_id: interviewerId };
+  const [interviews, total] = await Promise.all([
+    prisma.interview.findMany({
+      where,
+      include: interviewInclude,
+      orderBy: buildPrismaOrderBy(filters.sort, {
+        name: 'round_number',
+        title: 'round_number',
+      }, 'interview_id'),
+      skip: filters.offset,
+      take: filters.limit,
+    }),
+    prisma.interview.count({ where }),
+  ]);
 
-  return interviews.map((interview) => formatInterview(interview, {
-    includeApplication: true,
-    includeContacts: true,
-  }));
+  return {
+    items: interviews.map((interview) => formatInterview(interview, {
+      includeApplication: true,
+      includeContacts: true,
+    })),
+    pagination: buildPaginationMeta(total, filters.limit, filters.offset, interviews.length),
+  };
 }
 
 async function scheduleInterview(interviewId, date, interviewer) {
@@ -196,7 +216,7 @@ async function scheduleInterview(interviewId, date, interviewer) {
       data: { status: 'INTERVIEW_SCHEDULED' },
     });
 
-    return tx.interview.update({
+    const updated = await tx.interview.update({
       where: { interview_id: interviewId },
       data: {
         date,
@@ -204,6 +224,15 @@ async function scheduleInterview(interviewId, date, interviewer) {
       },
       include: interviewInclude,
     });
+    await recordApplicationEvent({
+      applicationId: interview.application_id,
+      actorUserId: interviewer.user_id,
+      type: 'interview_scheduled',
+      fromStatus: interview.application.status,
+      toStatus: 'INTERVIEW_SCHEDULED',
+      details: { interview_id: interviewId, date: updated.date },
+    }, tx);
+    return updated;
   });
 
   logger.action('interview_scheduled', {
@@ -243,11 +272,20 @@ async function completeInterview(interviewId, interviewer) {
       data: { status: 'INTERVIEW_COMPLETED' },
     });
 
-    return tx.interview.update({
+    const updated = await tx.interview.update({
       where: { interview_id: interviewId },
       data: { status: 'AWAITING_EVALUATION' },
       include: interviewInclude,
     });
+    await recordApplicationEvent({
+      applicationId: interview.application_id,
+      actorUserId: interviewer.user_id,
+      type: 'interview_completed',
+      fromStatus: interview.application.status,
+      toStatus: 'INTERVIEW_COMPLETED',
+      details: { interview_id: interviewId, round_number: interview.round_number },
+    }, tx);
+    return updated;
   });
 
   logger.action('interview_completed', {
@@ -301,11 +339,20 @@ async function cancelInterview(interviewId, user) {
       data: { status: nextStatus },
     });
 
-    return tx.interview.update({
+    const updated = await tx.interview.update({
       where: { interview_id: interviewId },
       data: { status: 'CANCELED' },
       include: interviewInclude,
     });
+    await recordApplicationEvent({
+      applicationId: interview.application_id,
+      actorUserId: user.user_id,
+      type: 'interview_canceled',
+      fromStatus: application.status,
+      toStatus: nextStatus,
+      details: { interview_id: interviewId, round_number: interview.round_number },
+    }, tx);
+    return updated;
   });
 
   logger.action('interview_canceled', {

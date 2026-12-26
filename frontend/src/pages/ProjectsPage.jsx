@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Alert from '../components/Alert.jsx';
 import ListToolbar from '../components/ListToolbar.jsx';
+import Pagination from '../components/Pagination.jsx';
 import UserLink from '../components/UserLink.jsx';
 import ProjectCover from '../components/ProjectCover.jsx';
 import { EmptyState, LoadingState, PageHeader } from '../components/StateBlock.jsx';
@@ -12,12 +13,15 @@ import { useTranslation } from '../hooks/useTranslation';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { isCandidate, isManager } from '../utils/roles';
 import { compactText } from '../utils/data';
+import { DEFAULT_PAGE_LIMIT, normalizePagination } from '../utils/pagination';
 import { logger } from '../utils/logger';
 
 export default function ProjectsPage() {
   const { user } = useAuth();
   const { t } = useTranslation();
   const [projects, setProjects] = useState([]);
+  const [pagination, setPagination] = useState(() => normalizePagination(null));
+  const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('newest');
   const [error, setError] = useState('');
@@ -36,11 +40,14 @@ export default function ProjectsPage() {
     setError('');
 
     try {
-      const items = await loadProjectList({
+      const data = await loadProjectList({
         q: debouncedSearch,
         sort,
+        limit: DEFAULT_PAGE_LIMIT,
+        offset,
       });
-      setProjects(items);
+      setProjects(data.items);
+      setPagination(data.pagination);
     } catch (err) {
       const text = getApiError(err, t);
       logger.error('projects_load_failed', { message: text });
@@ -52,7 +59,17 @@ export default function ProjectsPage() {
 
   useEffect(() => {
     loadProjects();
-  }, [debouncedSearch, sort]);
+  }, [debouncedSearch, sort, offset]);
+
+  function handleSearchChange(value) {
+    setSearch(value);
+    setOffset(0);
+  }
+
+  function handleSortChange(value) {
+    setSort(value);
+    setOffset(0);
+  }
 
   const title = isManager(user) ? t('projects.myTitle') : t('projects.openTitle');
   const description = isManager(user) ? t('projects.myDescription') : t('projects.openDescription');
@@ -69,9 +86,9 @@ export default function ProjectsPage() {
 
       <ListToolbar
         searchValue={search}
-        onSearchChange={setSearch}
+        onSearchChange={handleSearchChange}
         sortValue={sort}
-        onSortChange={setSort}
+        onSortChange={handleSortChange}
         sortOptions={sortOptions}
         searchPlaceholder={t('projects.searchPlaceholder')}
       />
@@ -120,6 +137,10 @@ export default function ProjectsPage() {
           )}
         </EmptyState>
       )}
+
+      {!loading ? (
+        <Pagination pagination={pagination} onChange={setOffset} />
+      ) : null}
     </section>
   );
 }

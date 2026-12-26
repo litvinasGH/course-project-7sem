@@ -1,10 +1,13 @@
 const crypto = require('crypto');
 const prisma = require('../db');
 const config = require('../utils/config');
-const { assertGitHubOAuthConfigured, assertGoogleOAuthConfigured } = require('../utils/config');
+const {
+  assertGitHubOAuthConfigured,
+  assertGoogleOAuthConfigured,
+} = require('../utils/config');
 const AppError = require('../utils/appError');
 const logger = require('../utils/logger');
-const { createAuthResponse } = require('./authService');
+const { resolveSessionUser } = require('../middleware/authMiddleware');
 
 const GITHUB_PROVIDER = 'github';
 const GOOGLE_PROVIDER = 'google';
@@ -15,98 +18,346 @@ const GITHUB_EMAILS_URL = 'https://api.github.com/user/emails';
 const GOOGLE_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v2/userinfo';
-const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
+const OAUTH_MODES = new Set(['login', 'link', 'reauth']);
+const NEUTRAL_UNLINKED_MESSAGE = 'This sign-in method is not linked to an account. Sign in with your existing method and connect it in account settings.';
 
 function normalizeEmail(email) {
   return String(email || '').trim().toLowerCase();
 }
 
-function signOAuthState(provider) {
-  const body = Buffer.from(JSON.stringify({
-    provider,
-    ts: Date.now(),
-    nonce: crypto.randomBytes(16).toString('hex'),
-  })).toString('base64url');
-  const signature = crypto
-    .createHmac('sha256', config.jwtSecret)
-    .update(body)
-    .digest('base64url');
-
-  return `${body}.${signature}`;
+function hashValue(value) {
+  return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
 
-function verifyOAuthState(state, expectedProvider) {
-  if (!state || typeof state !== 'string') {
-    throw new AppError('Invalid OAuth state', 400);
+function randomToken(bytes = 32) {
+  return crypto.randomBytes(bytes).toString('base64url');
+}
+
+function buildCodeChallenge(verifier) {
+  return crypto.createHash('sha256').update(verifier).digest('base64url');
+}
+
+let googleKeyCache = {
+  keys: new Map(),
+  expiresAt: 0,
+};
+
+function clearGoogleKeyCache() {
+  googleKeyCache = { keys: new Map(), expiresAt: 0 };
+}
+
+function decodeJwtSegment(segment) {
+  try {
+    return JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function parseCacheMaxAge(response) {
+  const header = response.headers?.get?.('cache-control') || '';
+  const match = String(header).match(/max-age=(\d+)/i);
+
+  if (!match) {
+    return 3600;
   }
 
-  const [body, signature] = state.split('.');
+  return Math.max(60, Number(match[1]) || 3600);
+}
 
-  if (!body || !signature) {
-    throw new AppError('Invalid OAuth state', 400);
+async function fetchGoogleKeys() {
+  const response = await fetch(GOOGLE_JWKS_URL);
+
+  if (!response.ok) {
+    throw new Error(`Google JWKS request failed with status ${response.status}`);
   }
 
-  const expected = crypto
-    .createHmac('sha256', config.jwtSecret)
-    .update(body)
-    .digest('base64url');
+  const data = await response.json();
+  const keys = new Map();
 
-  const signatureBuffer = Buffer.from(signature);
-  const expectedBuffer = Buffer.from(expected);
-
-  if (
-    signatureBuffer.length !== expectedBuffer.length
-    || !crypto.timingSafeEqual(signatureBuffer, expectedBuffer)
-  ) {
-    throw new AppError('Invalid OAuth state', 400);
+  if (!Array.isArray(data?.keys)) {
+    throw new Error('Google JWKS response is invalid');
   }
 
-  let payload;
+  for (const jwk of data.keys) {
+    if (jwk && jwk.kid && jwk.kty === 'RSA') {
+      keys.set(String(jwk.kid), jwk);
+    }
+  }
+
+  googleKeyCache = {
+    keys,
+    expiresAt: Date.now() + parseCacheMaxAge(response) * 1000,
+  };
+
+  return keys;
+}
+
+async function resolveGooglePublicKey(kid, forceRefresh = false) {
+  if (!kid) {
+    return null;
+  }
+
+  let keys = googleKeyCache.keys;
+
+  if (forceRefresh || Date.now() >= googleKeyCache.expiresAt || !keys.has(kid)) {
+    try {
+      keys = await fetchGoogleKeys();
+    } catch (err) {
+      logger.warn('google_jwks_fetch_failed', { reason: err.message });
+      return null;
+    }
+  }
+
+  const jwk = keys.get(kid);
+
+  if (!jwk) {
+    return null;
+  }
 
   try {
-    payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    return crypto.createPublicKey({ key: jwk, format: 'jwk' });
   } catch {
-    throw new AppError('Invalid OAuth state', 400);
+    return null;
   }
-
-  if (!payload?.ts || Date.now() - payload.ts > OAUTH_STATE_TTL_MS) {
-    throw new AppError('OAuth state has expired', 400);
-  }
-
-  if (payload.provider !== expectedProvider) {
-    throw new AppError('Invalid OAuth state', 400);
-  }
-
-  return payload;
 }
 
-function getGitHubAuthorizeUrl() {
+async function verifyGoogleIdToken(idToken, expectedNonce) {
+  if (!idToken || typeof idToken !== 'string') {
+    return null;
+  }
+
+  const parts = idToken.split('.');
+
+  if (parts.length !== 3 || parts.some((part) => !part)) {
+    return null;
+  }
+
+  const header = decodeJwtSegment(parts[0]);
+  const payload = decodeJwtSegment(parts[1]);
+
+  if (!header || header.alg !== 'RS256' || !header.kid || !payload || typeof payload !== 'object') {
+    return null;
+  }
+
+  if (!expectedNonce || payload.nonce !== expectedNonce) {
+    return null;
+  }
+
+  const audience = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+
+  if (!audience.includes(config.googleClientId)) {
+    return null;
+  }
+
+  if (!['https://accounts.google.com', 'accounts.google.com'].includes(payload.iss)) {
+    return null;
+  }
+
+  if (payload.azp && payload.azp !== config.googleClientId) {
+    return null;
+  }
+
+  const nowSeconds = Math.floor(Date.now() / 1000);
+
+  if (!Number.isFinite(payload.exp) || payload.exp <= nowSeconds) {
+    return null;
+  }
+
+  if (typeof payload.sub !== 'string' || !payload.sub.trim()) {
+    return null;
+  }
+
+  let publicKey = await resolveGooglePublicKey(String(header.kid));
+
+  if (!publicKey) {
+    return null;
+  }
+
+  let signatureValid = false;
+
+  try {
+    signatureValid = crypto.verify(
+      'RSA-SHA256',
+      Buffer.from(`${parts[0]}.${parts[1]}`),
+      publicKey,
+      Buffer.from(parts[2], 'base64url'),
+    );
+  } catch {
+    signatureValid = false;
+  }
+
+  if (!signatureValid) {
+    // Retry once in case Google rotated signing keys.
+    publicKey = await resolveGooglePublicKey(String(header.kid), true);
+
+    if (!publicKey) {
+      return null;
+    }
+
+    try {
+      signatureValid = crypto.verify(
+        'RSA-SHA256',
+        Buffer.from(`${parts[0]}.${parts[1]}`),
+        publicKey,
+        Buffer.from(parts[2], 'base64url'),
+      );
+    } catch {
+      signatureValid = false;
+    }
+  }
+
+  return signatureValid ? payload : null;
+}
+
+async function createOAuthState({ provider, mode, user, sessionToken }) {
+  if (!OAUTH_MODES.has(mode)) {
+    throw new AppError('Invalid OAuth mode', 400);
+  }
+
+  if (mode !== 'login' && (!user?.user_id || !sessionToken)) {
+    throw new AppError('Authentication is required', 401);
+  }
+
+  const rawState = randomToken(32);
+  const nonce = provider === GOOGLE_PROVIDER ? randomToken(24) : null;
+  const codeVerifier = provider === GOOGLE_PROVIDER ? randomToken(48) : null;
+  const ttlSeconds = Math.max(60, config.oauthStateTtlSeconds);
+
+  await prisma.oAuthState.create({
+    data: {
+      state_hash: hashValue(rawState),
+      provider,
+      mode,
+      user_id: mode === 'login' ? null : user.user_id,
+      session_hash: mode === 'login' ? null : hashValue(sessionToken),
+      nonce,
+      code_verifier: codeVerifier,
+      expires_at: new Date(Date.now() + ttlSeconds * 1000),
+    },
+  });
+
+  return { rawState, nonce, codeVerifier };
+}
+
+async function getGitHubAuthorizeUrl(context = {}) {
   assertGitHubOAuthConfigured();
+
+  const mode = context.mode || 'login';
+  const { rawState } = await createOAuthState({
+    provider: GITHUB_PROVIDER,
+    mode,
+    user: context.user,
+    sessionToken: context.sessionToken,
+  });
 
   const params = new URLSearchParams({
     client_id: config.githubClientId,
     redirect_uri: config.githubCallbackUrl,
     scope: 'read:user user:email',
-    state: signOAuthState(GITHUB_PROVIDER),
+    state: rawState,
   });
 
   return `${GITHUB_AUTHORIZE_URL}?${params.toString()}`;
 }
 
-function getGoogleAuthorizeUrl() {
+async function getGoogleAuthorizeUrl(context = {}) {
   assertGoogleOAuthConfigured();
+
+  const mode = context.mode || 'login';
+  const { rawState, nonce, codeVerifier } = await createOAuthState({
+    provider: GOOGLE_PROVIDER,
+    mode,
+    user: context.user,
+    sessionToken: context.sessionToken,
+  });
 
   const params = new URLSearchParams({
     client_id: config.googleClientId,
     redirect_uri: config.googleCallbackUrl,
     response_type: 'code',
     scope: 'openid email profile',
-    state: signOAuthState(GOOGLE_PROVIDER),
+    state: rawState,
+    nonce,
+    code_challenge: buildCodeChallenge(codeVerifier),
+    code_challenge_method: 'S256',
     access_type: 'online',
     prompt: 'select_account',
   });
 
   return `${GOOGLE_AUTHORIZE_URL}?${params.toString()}`;
+}
+
+async function consumeOAuthState(rawState, expectedProvider) {
+  if (!rawState || typeof rawState !== 'string') {
+    throw new AppError('Invalid or expired OAuth state', 400);
+  }
+
+  const stateHash = hashValue(rawState);
+  const record = await prisma.oAuthState.findUnique({
+    where: { state_hash: stateHash },
+  });
+  const now = new Date();
+
+  if (
+    !record
+    || record.provider !== expectedProvider
+    || record.used_at
+    || record.expires_at <= now
+  ) {
+    throw new AppError('Invalid or expired OAuth state', 400);
+  }
+
+  const consumed = await prisma.oAuthState.updateMany({
+    where: {
+      id: record.id,
+      used_at: null,
+      expires_at: { gt: now },
+    },
+    data: { used_at: now },
+  });
+
+  if (consumed.count !== 1) {
+    throw new AppError('Invalid or expired OAuth state', 400);
+  }
+
+  return record;
+}
+
+async function verifyStateSession(record, sessionToken) {
+  if (!record.user_id || !record.session_hash) {
+    throw new AppError('Invalid OAuth session', 400);
+  }
+
+  if (!sessionToken || hashValue(sessionToken) !== record.session_hash) {
+    throw new AppError('OAuth flow must be completed in the same session that started it', 400);
+  }
+
+  const resolved = await resolveSessionUser(sessionToken);
+
+  if (!resolved || resolved.user.user_id !== record.user_id) {
+    throw new AppError('Invalid OAuth session', 400);
+  }
+
+  return resolved.user;
+}
+
+function assertProviderLinked(user, profile) {
+  return prisma.oAuthAccount.findUnique({
+    where: {
+      user_id_provider: {
+        user_id: user.user_id,
+        provider: profile.provider,
+      },
+    },
+  }).then((account) => {
+    if (!account || account.provider_account_id !== String(profile.providerId)) {
+      throw new AppError('This provider account is not linked to your account', 403);
+    }
+
+    return account;
+  });
 }
 
 async function exchangeGitHubCode(code) {
@@ -140,19 +391,25 @@ async function exchangeGitHubCode(code) {
   return data.access_token;
 }
 
-async function exchangeGoogleCode(code) {
+async function exchangeGoogleCode(code, codeVerifier, expectedNonce) {
+  const body = new URLSearchParams({
+    client_id: config.googleClientId,
+    client_secret: config.googleClientSecret,
+    code,
+    redirect_uri: config.googleCallbackUrl,
+    grant_type: 'authorization_code',
+  });
+
+  if (codeVerifier) {
+    body.set('code_verifier', codeVerifier);
+  }
+
   const response = await fetch(GOOGLE_TOKEN_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
     },
-    body: new URLSearchParams({
-      client_id: config.googleClientId,
-      client_secret: config.googleClientSecret,
-      code,
-      redirect_uri: config.googleCallbackUrl,
-      grant_type: 'authorization_code',
-    }),
+    body,
   });
 
   const data = await response.json();
@@ -168,7 +425,17 @@ async function exchangeGoogleCode(code) {
     throw new AppError('Google authorization failed', 401);
   }
 
-  return data.access_token;
+  const idTokenPayload = await verifyGoogleIdToken(data.id_token, expectedNonce);
+
+  if (!idTokenPayload) {
+    logger.warn('google_id_token_invalid');
+    throw new AppError('Google authorization failed', 401);
+  }
+
+  return {
+    accessToken: data.access_token,
+    idTokenPayload,
+  };
 }
 
 async function fetchGitHubJson(url, accessToken) {
@@ -183,7 +450,7 @@ async function fetchGitHubJson(url, accessToken) {
   const data = await response.json();
 
   if (!response.ok) {
-    logger.warn('github_api_request_failed', { url, status: response.status });
+    logger.warn('github_api_request_failed', { status: response.status });
     throw new AppError('Failed to load GitHub profile', 502);
   }
 
@@ -203,23 +470,27 @@ async function resolveGitHubPrimaryEmail(accessToken) {
 
 async function resolveGitHubProfile(accessToken) {
   const profile = await fetchGitHubJson(GITHUB_USER_URL, accessToken);
-  const email = normalizeEmail(profile.email) || await resolveGitHubPrimaryEmail(accessToken);
+  const verifiedEmail = await resolveGitHubPrimaryEmail(accessToken);
 
-  if (!email) {
-    throw new AppError('GitHub account has no verified public email', 400);
+  if (!verifiedEmail) {
+    throw new AppError('GitHub account has no verified email', 400);
+  }
+
+  if (!profile.id) {
+    throw new AppError('Failed to load GitHub profile', 502);
   }
 
   return {
     provider: GITHUB_PROVIDER,
     providerId: String(profile.id),
     name: String(profile.name || profile.login || '').trim(),
-    email,
+    email: verifiedEmail,
     avatar_url: profile.avatar_url || null,
     github_username: profile.login || null,
   };
 }
 
-async function resolveGoogleProfile(accessToken) {
+async function resolveGoogleProfile(accessToken, idTokenPayload) {
   const response = await fetch(GOOGLE_USERINFO_URL, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -243,9 +514,29 @@ async function resolveGoogleProfile(accessToken) {
     throw new AppError('Google account has no email address', 400);
   }
 
+  if (idTokenPayload.email && normalizeEmail(idTokenPayload.email) !== email) {
+    throw new AppError('Google authorization failed', 401);
+  }
+
+  if (idTokenPayload.email_verified === false) {
+    throw new AppError('Google account email is not verified', 400);
+  }
+
+  const profileId = String(profile.id || profile.sub || '');
+
+  if (idTokenPayload.sub && profileId && String(idTokenPayload.sub) !== profileId) {
+    throw new AppError('Google authorization failed', 401);
+  }
+
+  const providerId = String(idTokenPayload.sub || profileId || '');
+
+  if (!providerId) {
+    throw new AppError('Failed to load Google profile', 502);
+  }
+
   return {
     provider: GOOGLE_PROVIDER,
-    providerId: String(profile.id),
+    providerId,
     name: String(profile.name || profile.given_name || email.split('@')[0] || '').trim(),
     email,
     avatar_url: profile.picture || null,
@@ -253,141 +544,345 @@ async function resolveGoogleProfile(accessToken) {
   };
 }
 
-async function findOrCreateOAuthUser(oauthProfile) {
-  const { provider, providerId, email } = oauthProfile;
-
-  const existingOAuthUser = await prisma.user.findFirst({
+async function findOAuthAccountWithUser(provider, providerId) {
+  return prisma.oAuthAccount.findUnique({
     where: {
-      oauth_provider: provider,
-      oauth_provider_id: providerId,
-    },
-  });
-
-  if (existingOAuthUser) {
-    const user = await prisma.user.update({
-      where: { user_id: existingOAuthUser.user_id },
-      data: {
-        name: existingOAuthUser.name || oauthProfile.name,
-        avatar_url: existingOAuthUser.avatar_url || oauthProfile.avatar_url,
-        github_username: existingOAuthUser.github_username || oauthProfile.github_username,
-        email_verified: true,
+      provider_provider_account_id: {
+        provider,
+        provider_account_id: String(providerId),
       },
-    });
-
-    return { user, needsProfileSetup: !user.onboarding_completed };
-  }
-
-  const existingEmailUser = await prisma.user.findUnique({
-    where: { email },
-  });
-
-  if (existingEmailUser) {
-    if (
-      existingEmailUser.oauth_provider
-      && (
-        existingEmailUser.oauth_provider !== provider
-        || existingEmailUser.oauth_provider_id !== providerId
-      )
-    ) {
-      throw new AppError('Email is already linked to another sign-in method', 409);
-    }
-
-    const user = await prisma.user.update({
-      where: { user_id: existingEmailUser.user_id },
-      data: {
-        oauth_provider: provider,
-        oauth_provider_id: providerId,
-        name: existingEmailUser.name || oauthProfile.name,
-        avatar_url: existingEmailUser.avatar_url || oauthProfile.avatar_url,
-        github_username: existingEmailUser.github_username || oauthProfile.github_username,
-        email_verified: true,
-      },
-    });
-
-    logger.action('oauth_account_linked', {
-      user_id: user.user_id,
-      provider,
-      email: user.email,
-    });
-
-    return { user, needsProfileSetup: !user.onboarding_completed };
-  }
-
-  const user = await prisma.user.create({
-    data: {
-      name: oauthProfile.name,
-      email,
-      password_hash: null,
-      oauth_provider: provider,
-      oauth_provider_id: providerId,
-      avatar_url: oauthProfile.avatar_url,
-      github_username: oauthProfile.github_username,
-      role: 'CANDIDATE',
-      email_verified: true,
-      onboarding_completed: false,
     },
+    include: { user: true },
   });
-
-  logger.action('oauth_register_success', {
-    user_id: user.user_id,
-    provider,
-    email: user.email,
-  });
-
-  return { user, needsProfileSetup: true };
 }
 
-async function handleGitHubCallback(code, state) {
+async function updateExistingOAuthLogin(account, oauthProfile) {
+  const accountUpdate = {};
+  const userUpdate = {};
+
+  if (oauthProfile.github_username && account.provider_login !== oauthProfile.github_username) {
+    accountUpdate.provider_login = oauthProfile.github_username;
+  }
+
+  if (oauthProfile.avatar_url && account.avatar_url !== oauthProfile.avatar_url) {
+    accountUpdate.avatar_url = oauthProfile.avatar_url;
+  }
+
+  if (!account.user.name && oauthProfile.name) {
+    userUpdate.name = oauthProfile.name;
+  }
+
+  if (!account.user.avatar_url && oauthProfile.avatar_url) {
+    userUpdate.avatar_url = oauthProfile.avatar_url;
+  }
+
+  if (!account.user.github_username && oauthProfile.github_username) {
+    userUpdate.github_username = oauthProfile.github_username;
+  }
+
+  if (!Object.keys(accountUpdate).length && !Object.keys(userUpdate).length) {
+    return account.user;
+  }
+
+  if (Object.keys(accountUpdate).length && Object.keys(userUpdate).length) {
+    const [, user] = await prisma.$transaction([
+      prisma.oAuthAccount.update({
+        where: { id: account.id },
+        data: accountUpdate,
+      }),
+      prisma.user.update({
+        where: { user_id: account.user_id },
+        data: userUpdate,
+      }),
+    ]);
+
+    return user;
+  }
+
+  if (Object.keys(accountUpdate).length) {
+    await prisma.oAuthAccount.update({
+      where: { id: account.id },
+      data: accountUpdate,
+    });
+    return account.user;
+  }
+
+  return prisma.user.update({
+    where: { user_id: account.user_id },
+    data: userUpdate,
+  });
+}
+
+async function findOrCreateOAuthLoginUser(oauthProfile) {
+  const existingAccount = await findOAuthAccountWithUser(
+    oauthProfile.provider,
+    oauthProfile.providerId,
+  );
+
+  if (existingAccount) {
+    const user = await updateExistingOAuthLogin(existingAccount, oauthProfile);
+
+    return {
+      user,
+      needsProfileSetup: !user.onboarding_completed,
+    };
+  }
+
+  const existingEmailUser = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { email: { equals: oauthProfile.email, mode: 'insensitive' } },
+        { pending_email: { equals: oauthProfile.email, mode: 'insensitive' } },
+      ],
+    },
+    select: { user_id: true },
+  });
+
+  // Never link accounts automatically by matching email. The response is deliberately generic.
+  if (existingEmailUser) {
+    logger.warn('oauth_login_unlinked_provider', {
+      provider: oauthProfile.provider,
+    });
+    throw new AppError(NEUTRAL_UNLINKED_MESSAGE, 409);
+  }
+
+  try {
+    const user = await prisma.user.create({
+      data: {
+        name: oauthProfile.name,
+        email: oauthProfile.email,
+        password_hash: null,
+        role: 'CANDIDATE',
+        avatar_url: oauthProfile.avatar_url,
+        github_username: oauthProfile.github_username,
+        email_verified: true,
+        onboarding_completed: false,
+        oauthAccounts: {
+          create: {
+            provider: oauthProfile.provider,
+            provider_account_id: String(oauthProfile.providerId),
+            provider_login: oauthProfile.github_username,
+            avatar_url: oauthProfile.avatar_url,
+          },
+        },
+      },
+    });
+
+    logger.action('oauth_register_success', {
+      user_id: user.user_id,
+      provider: oauthProfile.provider,
+    });
+
+    return { user, needsProfileSetup: true };
+  } catch (err) {
+    if (err.code === 'P2002') {
+      // A concurrent callback may have created the same provider account.
+      const raced = await findOAuthAccountWithUser(
+        oauthProfile.provider,
+        oauthProfile.providerId,
+      );
+
+      if (raced) {
+        const user = await updateExistingOAuthLogin(raced, oauthProfile);
+        return { user, needsProfileSetup: !user.onboarding_completed };
+      }
+
+      throw new AppError(NEUTRAL_UNLINKED_MESSAGE, 409);
+    }
+
+    throw err;
+  }
+}
+
+async function linkOAuthAccount(user, oauthProfile) {
+  const provider = oauthProfile.provider;
+  const providerAccountId = String(oauthProfile.providerId);
+
+  const existingExternal = await prisma.oAuthAccount.findUnique({
+    where: {
+      provider_provider_account_id: {
+        provider,
+        provider_account_id: providerAccountId,
+      },
+    },
+  });
+
+  if (existingExternal) {
+    if (existingExternal.user_id !== user.user_id) {
+      throw new AppError('This provider account is already linked to another account', 409);
+    }
+
+    if (
+      existingExternal.provider_login !== oauthProfile.github_username
+      || existingExternal.avatar_url !== oauthProfile.avatar_url
+    ) {
+      await prisma.oAuthAccount.update({
+        where: { id: existingExternal.id },
+        data: {
+          provider_login: oauthProfile.github_username || existingExternal.provider_login,
+          avatar_url: oauthProfile.avatar_url || existingExternal.avatar_url,
+        },
+      });
+    }
+
+    return { user, alreadyLinked: true };
+  }
+
+  const existingForProvider = await prisma.oAuthAccount.findUnique({
+    where: {
+      user_id_provider: {
+        user_id: user.user_id,
+        provider,
+      },
+    },
+  });
+
+  if (existingForProvider) {
+    if (existingForProvider.provider_account_id === providerAccountId) {
+      return { user, alreadyLinked: true };
+    }
+
+    throw new AppError('Another account of this sign-in provider is already connected', 409);
+  }
+
+  try {
+    await prisma.oAuthAccount.create({
+      data: {
+        user_id: user.user_id,
+        provider,
+        provider_account_id: providerAccountId,
+        provider_login: oauthProfile.github_username,
+        avatar_url: oauthProfile.avatar_url,
+      },
+    });
+  } catch (err) {
+    if (err.code === 'P2002') {
+      throw new AppError('This provider account is already linked to another account', 409);
+    }
+
+    throw err;
+  }
+
+  logger.action('oauth_account_linked', {
+    user_id: user.user_id,
+    provider,
+  });
+
+  return { user, alreadyLinked: false };
+}
+
+async function completeCallback(mode, stateRecord, oauthProfile, sessionUser) {
+  if (mode === 'login') {
+    const { user, needsProfileSetup } = await findOrCreateOAuthLoginUser(oauthProfile);
+
+    logger.action('oauth_login_success', {
+      user_id: user.user_id,
+      provider: oauthProfile.provider,
+      needs_profile_setup: needsProfileSetup,
+    });
+
+    return {
+      mode: 'login',
+      user,
+      needsProfileSetup,
+    };
+  }
+
+  if (mode === 'link') {
+    const { user, alreadyLinked } = await linkOAuthAccount(sessionUser, oauthProfile);
+
+    return {
+      mode: 'link',
+      user,
+      alreadyLinked,
+      needsProfileSetup: !user.onboarding_completed,
+    };
+  }
+
+  if (mode === 'reauth') {
+    await assertProviderLinked(sessionUser, oauthProfile);
+
+    logger.action('oauth_reauth_success', {
+      user_id: sessionUser.user_id,
+      provider: oauthProfile.provider,
+    });
+
+    return {
+      mode: 'reauth',
+      user: sessionUser,
+      needsProfileSetup: !sessionUser.onboarding_completed,
+    };
+  }
+
+  throw new AppError('Invalid OAuth mode', 400);
+}
+
+async function handleGitHubCallback(code, state, options = {}) {
   assertGitHubOAuthConfigured();
 
   if (!code) {
     throw new AppError('GitHub authorization code is missing', 400);
   }
 
-  verifyOAuthState(state, GITHUB_PROVIDER);
+  const stateRecord = await consumeOAuthState(state, GITHUB_PROVIDER);
 
-  const accessToken = await exchangeGitHubCode(code);
-  const oauthProfile = await resolveGitHubProfile(accessToken);
-  const { user, needsProfileSetup } = await findOrCreateOAuthUser(oauthProfile);
+  try {
+    const sessionUser = stateRecord.mode === 'login'
+      ? null
+      : await verifyStateSession(stateRecord, options.sessionToken);
 
-  logger.action('github_login_success', {
-    user_id: user.user_id,
-    needs_profile_setup: needsProfileSetup,
-  });
+    const accessToken = await exchangeGitHubCode(code);
+    const oauthProfile = await resolveGitHubProfile(accessToken);
 
-  return {
-    ...createAuthResponse(user),
-    needsProfileSetup,
-  };
+    return await completeCallback(stateRecord.mode, stateRecord, oauthProfile, sessionUser);
+  } catch (err) {
+    if (err instanceof AppError) {
+      err.oauthMode = stateRecord.mode;
+    }
+
+    throw err;
+  }
 }
 
-async function handleGoogleCallback(code, state) {
+async function handleGoogleCallback(code, state, options = {}) {
   assertGoogleOAuthConfigured();
 
   if (!code) {
     throw new AppError('Google authorization code is missing', 400);
   }
 
-  verifyOAuthState(state, GOOGLE_PROVIDER);
+  const stateRecord = await consumeOAuthState(state, GOOGLE_PROVIDER);
 
-  const accessToken = await exchangeGoogleCode(code);
-  const oauthProfile = await resolveGoogleProfile(accessToken);
-  const { user, needsProfileSetup } = await findOrCreateOAuthUser(oauthProfile);
+  try {
+    const sessionUser = stateRecord.mode === 'login'
+      ? null
+      : await verifyStateSession(stateRecord, options.sessionToken);
 
-  logger.action('google_login_success', {
-    user_id: user.user_id,
-    needs_profile_setup: needsProfileSetup,
-  });
+    const { accessToken, idTokenPayload } = await exchangeGoogleCode(
+      code,
+      stateRecord.code_verifier,
+      stateRecord.nonce,
+    );
+    const oauthProfile = await resolveGoogleProfile(accessToken, idTokenPayload);
 
-  return {
-    ...createAuthResponse(user),
-    needsProfileSetup,
-  };
+    return await completeCallback(stateRecord.mode, stateRecord, oauthProfile, sessionUser);
+  } catch (err) {
+    if (err instanceof AppError) {
+      err.oauthMode = stateRecord.mode;
+    }
+
+    throw err;
+  }
 }
 
 module.exports = {
+  NEUTRAL_UNLINKED_MESSAGE,
   getGitHubAuthorizeUrl,
   getGoogleAuthorizeUrl,
   handleGitHubCallback,
   handleGoogleCallback,
+  consumeOAuthState,
+  linkOAuthAccount,
+  verifyGoogleIdToken,
+  clearGoogleKeyCache,
 };

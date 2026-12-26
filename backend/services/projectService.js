@@ -1,7 +1,11 @@
 const prisma = require('../db');
 const { formatProject } = require('../utils/formatters');
 const { assertProjectCatalogAccess, assertProjectReadable, assertProjectOwner, getProjectOrThrow } = require('../utils/authorization');
-const { parseListQuery, buildPrismaOrderBy } = require('../utils/listQuery');
+const {
+  parseListQuery,
+  buildPrismaOrderBy,
+  buildPaginationMeta,
+} = require('../utils/listQuery');
 const { deleteStoredFile } = require('../utils/uploads');
 const { syncProjectTags } = require('./tagService');
 const logger = require('../utils/logger');
@@ -30,22 +34,31 @@ async function getProjects(user, query = {}) {
     ];
   }
 
-  const projects = await prisma.project.findMany({
-    where,
-    include: {
-      owner: true,
-      vacancies: {
-        where: { status: 'OPEN' },
-        select: { vacancy_id: true },
+  const [projects, total] = await Promise.all([
+    prisma.project.findMany({
+      where,
+      include: {
+        owner: true,
+        tags: { include: { tag: true } },
+        vacancies: {
+          where: { status: 'OPEN' },
+          select: { vacancy_id: true },
+        },
       },
-    },
-    orderBy: buildPrismaOrderBy(filters.sort, {
-      name: 'name',
-      title: 'name',
+      orderBy: buildPrismaOrderBy(filters.sort, {
+        name: 'name',
+        title: 'name',
+      }, 'project_id'),
+      skip: filters.offset,
+      take: filters.limit,
     }),
-  });
+    prisma.project.count({ where }),
+  ]);
 
-  return projects.map(formatProject);
+  return {
+    items: projects.map(formatProject),
+    pagination: buildPaginationMeta(total, filters.limit, filters.offset, projects.length),
+  };
 }
 
 async function getProject(projectId, user) {

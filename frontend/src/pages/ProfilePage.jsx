@@ -5,18 +5,19 @@ import Avatar from '../components/Avatar.jsx';
 import AvatarUpload from '../components/AvatarUpload.jsx';
 import Field from '../components/Field.jsx';
 import GitHubLink from '../components/GitHubLink.jsx';
-import { authApi } from '../api/endpoints';
 import LanguageSwitcher from '../components/LanguageSwitcher.jsx';
+import SecuritySettings from '../components/SecuritySettings.jsx';
 import ThemeSwitcher from '../components/ThemeSwitcher.jsx';
 import { PageHeader } from '../components/StateBlock.jsx';
 import { getApiError } from '../api/client';
+import { authApi } from '../api/endpoints';
 import ContactFields, { contactValuesFromUser, hasContactMethod } from '../components/ContactFields.jsx';
 import { useAuth } from '../hooks/useAuth.jsx';
 import { useTranslation } from '../hooks/useTranslation';
-import { roleLabel } from '../utils/labels';
 import { normalizeGithubInput } from '../utils/github';
-import { createValidators, collectErrors, hasErrors } from '../utils/validation';
+import { roleLabel } from '../utils/labels';
 import { logger } from '../utils/logger';
+import { createValidators, collectErrors, hasErrors } from '../utils/validation';
 
 const GITHUB_USERNAME_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 
@@ -30,9 +31,6 @@ export default function ProfilePage() {
     email: '',
     bio: '',
     github_username: '',
-    current_password: '',
-    new_password: '',
-    confirm_password: '',
     contact_phone: '',
     contact_telegram: '',
     contact_other: '',
@@ -41,6 +39,7 @@ export default function ProfilePage() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [pendingBusy, setPendingBusy] = useState('');
 
   useEffect(() => {
     if (!user) {
@@ -52,9 +51,6 @@ export default function ProfilePage() {
       email: user.email || '',
       bio: user.bio || '',
       github_username: user.github_username || '',
-      current_password: '',
-      new_password: '',
-      confirm_password: '',
       ...contactValuesFromUser(user),
     });
   }, [user]);
@@ -97,7 +93,6 @@ export default function ProfilePage() {
     setError('');
     setMessage('');
 
-    const wantsPasswordChange = Boolean(form.new_password || form.current_password || form.confirm_password);
     const githubUsername = normalizeGithubInput(form.github_username);
 
     const nextErrors = collectErrors({
@@ -105,11 +100,6 @@ export default function ProfilePage() {
       email: validators.validateEmail(form.email),
       bio: validateBio(form.bio),
       github_username: validateGithubUsername(form.github_username),
-      current_password: wantsPasswordChange ? validators.validatePassword(form.current_password) : '',
-      new_password: wantsPasswordChange ? validators.validatePassword(form.new_password) : '',
-      confirm_password: wantsPasswordChange
-        ? validators.validatePasswordMatch(form.new_password, form.confirm_password)
-        : '',
     });
 
     setFieldErrors(nextErrors);
@@ -123,40 +113,87 @@ export default function ProfilePage() {
     try {
       const payload = {
         name: form.name.trim(),
-        email: form.email.trim(),
         bio: form.bio.trim() || null,
         github_username: githubUsername || null,
         contact_phone: form.contact_phone.trim() || null,
         contact_telegram: form.contact_telegram.trim() || null,
         contact_other: form.contact_other.trim() || null,
       };
+      const enteredEmail = form.email.trim();
+      const emailChanged = enteredEmail.toLowerCase() !== String(user.email || '').toLowerCase();
 
-      if (!hasContactMethod({ ...payload, email: payload.email })) {
+      // Omit unchanged email so a profile edit does not cancel a pending email change.
+      if (emailChanged) {
+        payload.email = enteredEmail;
+      }
+
+      if (!hasContactMethod({ ...payload, email: user.email })) {
         setError(t('vacancy.contactRequired'));
         setSubmitting(false);
         return;
       }
 
-      if (wantsPasswordChange) {
-        payload.current_password = form.current_password;
-        payload.new_password = form.new_password;
-        payload.confirm_password = form.confirm_password;
-      }
+      const updatedUser = await updateProfile(payload);
+      const createdPendingEmail = Boolean(updatedUser?.pending_email)
+        && updatedUser.pending_email !== (user.pending_email || null);
 
-      await updateProfile(payload);
-      setForm((current) => ({
-        ...current,
-        current_password: '',
-        new_password: '',
-        confirm_password: '',
-      }));
-      setMessage(t('profile.updated'));
+      setMessage(createdPendingEmail
+        ? t('profile.emailChange.pendingSent', { email: updatedUser.pending_email })
+        : t('profile.updated'));
     } catch (err) {
       const text = getApiError(err, t);
       logger.error('profile_update_failed', { message: text });
       setError(text);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleResendPendingEmail() {
+    if (!user?.pending_email) {
+      return;
+    }
+
+    setError('');
+    setMessage('');
+    setPendingBusy('resend');
+
+    try {
+      await authApi.resendEmailChange({ email: user.pending_email });
+      setMessage(t('profile.emailChange.resent'));
+    } catch (err) {
+      const text = getApiError(err, t);
+      logger.error('email_change_resend_failed', { message: text });
+      setError(text);
+    } finally {
+      setPendingBusy('');
+    }
+  }
+
+  async function handleCancelPendingEmail() {
+    if (!user) {
+      return;
+    }
+
+    setError('');
+    setMessage('');
+    setPendingBusy('cancel');
+
+    try {
+      await updateProfile({
+        name: user.name,
+        email: user.email,
+        bio: user.bio || null,
+        github_username: user.github_username || null,
+        ...contactValuesFromUser(user),
+      });
+      setMessage(t('profile.emailChange.cancelled'));
+    } catch (err) {
+      const text = getApiError(err, t);
+      logger.error('email_change_cancel_failed', { message: text });
+      setError(text);
+    } finally {
+      setPendingBusy('');
     }
   }
 
@@ -211,9 +248,42 @@ export default function ProfilePage() {
         <Field label={t('common.name')} error={fieldErrors.name}>
           <input name="name" value={form.name} onChange={updateField} required />
         </Field>
-        <Field label={t('common.email')} error={fieldErrors.email}>
+        <Field
+          label={t('common.email')}
+          error={fieldErrors.email}
+          hint={t('profile.emailChange.hint')}
+        >
           <input name="email" type="email" value={form.email} onChange={updateField} required />
         </Field>
+        {user.pending_email ? (
+          <div className="subpanel pending-email-notice">
+            <p>
+              {t('profile.emailChange.pending', { email: user.pending_email })}
+            </p>
+            <div className="button-row">
+              <button
+                className="button secondary"
+                type="button"
+                onClick={handleResendPendingEmail}
+                disabled={Boolean(pendingBusy)}
+              >
+                {pendingBusy === 'resend'
+                  ? t('profile.emailChange.resending')
+                  : t('profile.emailChange.resend')}
+              </button>
+              <button
+                className="button secondary"
+                type="button"
+                onClick={handleCancelPendingEmail}
+                disabled={Boolean(pendingBusy)}
+              >
+                {pendingBusy === 'cancel'
+                  ? t('profile.emailChange.cancelling')
+                  : t('profile.emailChange.cancel')}
+              </button>
+            </div>
+          </div>
+        ) : null}
         <Field label={t('profile.setup.bio')} error={fieldErrors.bio} hint={t('profile.setup.bioHint')}>
           <textarea
             name="bio"
@@ -244,41 +314,12 @@ export default function ProfilePage() {
           errors={fieldErrors}
         />
 
-        <h2>{t('profile.changePassword')}</h2>
-        <p className="muted">{t('profile.passwordKeepHint')}</p>
-
-        <Field label={t('profile.currentPassword')} error={fieldErrors.current_password}>
-          <input
-            name="current_password"
-            type="password"
-            value={form.current_password}
-            onChange={updateField}
-            autoComplete="current-password"
-          />
-        </Field>
-        <Field label={t('profile.newPassword')} error={fieldErrors.new_password} hint={t('auth.register.passwordHint')}>
-          <input
-            name="new_password"
-            type="password"
-            value={form.new_password}
-            onChange={updateField}
-            autoComplete="new-password"
-          />
-        </Field>
-        <Field label={t('profile.confirmPassword')} error={fieldErrors.confirm_password}>
-          <input
-            name="confirm_password"
-            type="password"
-            value={form.confirm_password}
-            onChange={updateField}
-            autoComplete="new-password"
-          />
-        </Field>
-
         <button className="button primary" type="submit" disabled={submitting}>
           {submitting ? t('common.saving') : t('common.save')}
         </button>
       </form>
+
+      <SecuritySettings />
 
       <div className="panel dashboard-card form-grid">
         <h2>{t('profile.logout')}</h2>

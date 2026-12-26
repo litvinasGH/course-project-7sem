@@ -5,7 +5,7 @@ import Field from '../components/Field.jsx';
 import { getApiError } from '../api/client';
 import { authApi } from '../api/endpoints';
 import { useTranslation } from '../hooks/useTranslation';
-import { createValidators, collectErrors, hasErrors } from '../utils/validation';
+import { PASSWORD_MIN_LENGTH, createValidators, collectErrors, hasErrors } from '../utils/validation';
 
 export default function ResetPasswordPage() {
   const { t } = useTranslation();
@@ -70,13 +70,18 @@ export default function ResetPasswordPage() {
         </div>
         <Alert type="error">{error}</Alert>
         <Alert type="success">{message}</Alert>
-        <Field label={t('common.password')} error={fieldErrors.password}>
+        <Field
+          label={t('common.password')}
+          error={fieldErrors.password}
+          hint={t('auth.register.passwordHint')}
+        >
           <input
             name="password"
             type="password"
             value={form.password}
             onChange={updateField}
             autoComplete="new-password"
+            minLength={PASSWORD_MIN_LENGTH}
             required
           />
         </Field>

@@ -1,5 +1,6 @@
 const prisma = require('../db');
-const { formatUser } = require('../utils/formatters');
+const { formatUserSummary } = require('../utils/formatters');
+const { parsePagination, buildPaginationMeta } = require('../utils/listQuery');
 
 const ROLE_ALIASES = {
   candidate: 'CANDIDATE',
@@ -51,24 +52,39 @@ function buildSearchWhere(query, role) {
 
 async function searchUsers(query, options = {}) {
   const role = normalizeSearchRole(options.role);
-  const limit = Math.min(Math.max(Number(options.limit) || 10, 1), 25);
+  const pagination = parsePagination({
+    limit: options.limit,
+    offset: options.offset,
+  });
+  const limit = pagination.limit;
+  const offset = pagination.offset;
   const where = buildSearchWhere(query, role);
 
   if (!where) {
-    return [];
+    return {
+      items: [],
+      pagination: buildPaginationMeta(0, limit, offset, 0),
+    };
   }
 
   if (options.excludeUserId) {
     where.user_id = { not: Number(options.excludeUserId) };
   }
 
-  const users = await prisma.user.findMany({
-    where,
-    orderBy: [{ name: 'asc' }, { email: 'asc' }],
-    take: limit,
-  });
+  const [users, total] = await Promise.all([
+    prisma.user.findMany({
+      where,
+      orderBy: [{ name: 'asc' }, { user_id: 'asc' }],
+      skip: offset,
+      take: limit,
+    }),
+    prisma.user.count({ where }),
+  ]);
 
-  return users.map((user) => formatUser(user));
+  return {
+    items: users.map(formatUserSummary),
+    pagination: buildPaginationMeta(total, limit, offset, users.length),
+  };
 }
 
 module.exports = {

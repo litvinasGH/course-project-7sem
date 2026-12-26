@@ -73,6 +73,7 @@ router.get(
   '/:projectId/members',
   authenticate,
   validateParams(validateProjectParams),
+  validateQuery(validateListSearchQuery),
   asyncHandler(projectMemberController.getProjectMembers),
 );
 
