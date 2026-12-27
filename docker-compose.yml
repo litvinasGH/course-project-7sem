@@ -17,17 +17,8 @@ services:
     volumes:
       - ./backend:/app
       - uploads_data:/app/uploads
-    environment:
-      DATABASE_URL: postgresql://user:password@db:5432/appdb
-      JWT_SECRET: dev_secret_change_me
-      UPLOADS_DIR: /app/uploads
-      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
-      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
-      GITHUB_CALLBACK_URL: ${GITHUB_CALLBACK_URL:-}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-}
-      FRONTEND_URL: ${FRONTEND_URL:-https://localhost:5173}
+    env_file:
+      - ./backend/.env
     command: sh -c "npm install && npm run prisma:generate && npm run prisma:deploy && npm start"
     depends_on:
       db:
