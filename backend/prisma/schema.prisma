@@ -1,5 +1,6 @@
 generator client {
   provider = "prisma-client-js"
+  output   = "../generated/prisma"
 }
 
 datasource db {
@@ -21,6 +22,9 @@ model User {
   contact_other        String?
   email_verified       Boolean    @default(false)
   onboarding_completed Boolean    @default(true)
+  is_active            Boolean    @default(true)
+  blocked_at           DateTime?
+  blocked_reason       String?
   created_at           DateTime   @default(now())
   updated_at           DateTime   @updatedAt
 
@@ -28,13 +32,18 @@ model User {
   decidedApplications     Application[]            @relation("ApplicationDecisionMaker")
   interviews              Interview[]              @relation("InterviewerInterviews")
   ownedProjects           Project[]                @relation("ProjectOwner")
+  moderatedProjects       Project[]                @relation("ProjectModerator")
+  moderatedVacancies      Vacancy[]                @relation("VacancyModerator")
   projectMembers          ProjectMember[]
   projectMemberDismissals ProjectMemberDismissal[]
   emailTokens             EmailToken[]
   oauthAccounts           OAuthAccount[]
   applicationEvents       ApplicationEvent[]       @relation("ApplicationEventActor")
+  notifications           Notification[]
+  adminActionLogs         AdminActionLog[]         @relation("AdminActionLogActor")
 
   @@index([role])
+  @@index([is_active])
   @@map("users")
 }
 
@@ -91,15 +100,20 @@ model EmailToken {
 }
 
 model Project {
-  project_id      Int      @id @default(autoincrement())
-  name            String
-  description     String?
-  cover_image_url String?
-  owner_id        Int
-  created_at      DateTime @default(now())
-  updated_at      DateTime @updatedAt
+  project_id        Int              @id @default(autoincrement())
+  name              String
+  description       String?
+  cover_image_url   String?
+  owner_id          Int
+  moderation_status ModerationStatus @default(VISIBLE)
+  moderation_reason String?
+  moderated_at      DateTime?
+  moderated_by_id   Int?
+  created_at        DateTime         @default(now())
+  updated_at        DateTime         @updatedAt
 
-  owner User @relation("ProjectOwner", fields: [owner_id], references: [user_id], onDelete: Restrict)
+  owner       User  @relation("ProjectOwner", fields: [owner_id], references: [user_id], onDelete: Restrict)
+  moderatedBy User? @relation("ProjectModerator", fields: [moderated_by_id], references: [user_id], onDelete: SetNull)
 
   vacancies               Vacancy[]
   projectMembers          ProjectMember[]
@@ -107,31 +121,38 @@ model Project {
   tags                    ProjectTag[]
 
   @@index([owner_id])
+  @@index([moderation_status])
   @@map("projects")
 }
 
 model Vacancy {
-  vacancy_id       Int           @id @default(autoincrement())
-  title            String
-  description      String?
-  requirements     String?
-  role_position    String?
-  status           VacancyStatus @default(OPEN)
-  project_id       Int
-  contact_email    String?
-  contact_phone    String?
-  contact_telegram String?
-  contact_other    String?
-  created_at       DateTime      @default(now())
-  updated_at       DateTime      @updatedAt
+  vacancy_id        Int              @id @default(autoincrement())
+  title             String
+  description       String?
+  requirements      String?
+  role_position     String?
+  status            VacancyStatus    @default(OPEN)
+  project_id        Int
+  contact_email     String?
+  contact_phone     String?
+  contact_telegram  String?
+  contact_other     String?
+  moderation_status ModerationStatus @default(VISIBLE)
+  moderation_reason String?
+  moderated_at      DateTime?
+  moderated_by_id   Int?
+  created_at        DateTime         @default(now())
+  updated_at        DateTime         @updatedAt
 
-  project Project @relation(fields: [project_id], references: [project_id], onDelete: Cascade)
+  project     Project @relation(fields: [project_id], references: [project_id], onDelete: Cascade)
+  moderatedBy User?   @relation("VacancyModerator", fields: [moderated_by_id], references: [user_id], onDelete: SetNull)
 
   applications Application[]
   tags         VacancyTag[]
 
   @@index([project_id])
   @@index([status])
+  @@index([moderation_status])
   @@index([project_id, status])
   @@map("vacancies")
 }
@@ -223,11 +244,13 @@ model Tag {
   name         String   @unique
   slug         String   @unique
   display_name String
+  is_active    Boolean  @default(true)
   created_at   DateTime @default(now())
 
   vacancies   VacancyTag[]
   projectTags ProjectTag[]
 
+  @@index([is_active])
   @@map("tags")
 }
 
@@ -287,6 +310,42 @@ model ProjectMemberDismissal {
   @@map("project_member_dismissals")
 }
 
+model Notification {
+  notification_id Int       @id @default(autoincrement())
+  user_id         Int
+  type            String
+  title           String
+  message         String
+  link            String?
+  data            Json?
+  dedupe_key      String
+  read_at         DateTime?
+  created_at      DateTime  @default(now())
+
+  user User @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@unique([user_id, dedupe_key])
+  @@index([user_id, created_at])
+  @@index([user_id, read_at])
+  @@map("notifications")
+}
+
+model AdminActionLog {
+  action_id     Int      @id @default(autoincrement())
+  admin_user_id Int?
+  action        String
+  entity_type   String
+  entity_id     Int?
+  metadata      Json?
+  created_at    DateTime @default(now())
+
+  admin User? @relation("AdminActionLogActor", fields: [admin_user_id], references: [user_id], onDelete: SetNull)
+
+  @@index([admin_user_id, created_at])
+  @@index([entity_type, entity_id])
+  @@map("admin_action_logs")
+}
+
 enum EmailTokenType {
   EMAIL_VERIFICATION @map("email_verification")
   PASSWORD_RESET     @map("password_reset")
@@ -297,6 +356,12 @@ enum SystemRole {
   CANDIDATE       @map("candidate")
   INTERVIEWER     @map("interviewer")
   PROJECT_MANAGER @map("project_manager")
+  ADMIN           @map("admin")
+}
+
+enum ModerationStatus {
+  VISIBLE @map("visible")
+  HIDDEN  @map("hidden")
 }
 
 enum VacancyStatus {

@@ -57,11 +57,16 @@ function buildTagFilter(tags) {
 }
 
 function buildVacancySearchWhere(filters, user) {
-  const where = {};
+  const where = {
+    moderation_status: 'VISIBLE',
+  };
+  const projectFilter = { moderation_status: 'VISIBLE' };
 
   if (user.role === 'PROJECT_MANAGER') {
-    where.project = { owner_id: user.user_id };
+    projectFilter.owner_id = user.user_id;
   }
+
+  where.project = projectFilter;
 
   if (filters.projectId) {
     where.project_id = filters.projectId;
@@ -120,7 +125,10 @@ async function getProjectVacancies(projectId, user, query = {}) {
   assertProjectReadable(project, user);
 
   const filters = parseListQuery(query, { defaultSort: 'newest' });
-  const where = { project_id: projectId };
+  const where = {
+    project_id: projectId,
+    moderation_status: 'VISIBLE',
+  };
 
   if (filters.status) {
     where.status = filters.status;

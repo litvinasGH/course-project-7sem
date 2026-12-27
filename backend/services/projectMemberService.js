@@ -13,6 +13,10 @@ const {
 const ratingService = require('./ratingService');
 const { syncProjectMembers } = require('./projectMemberSyncService');
 const { notifyProjectMemberAdded } = require('./emailNotificationService');
+const {
+  notifyProjectMemberAdded: createProjectMemberAddedNotification,
+  notifyProjectMemberRemoved: createProjectMemberRemovedNotification,
+} = require('./notificationService');
 const { parseListQuery, buildPrismaOrderBy, buildPaginationMeta } = require('../utils/listQuery');
 const logger = require('../utils/logger');
 
@@ -108,6 +112,12 @@ async function addProjectMember(projectId, data, user) {
       project,
       roleInProject: data.role_in_project,
     });
+    await createProjectMemberAddedNotification(prisma, {
+      memberId: member.id,
+      memberUserId: data.user_id,
+      project,
+      roleInProject: data.role_in_project,
+    });
 
     const ratings = await ratingService.calculateUserRatings([member.user]);
     return formatProjectMember(member, ratings.get(member.user_id) || null);
@@ -165,6 +175,13 @@ async function removeProjectMember(projectId, memberId, user) {
     member_id: member.id,
     user_id: member.user_id,
     role_in_project: member.role_in_project,
+  });
+
+  await createProjectMemberRemovedNotification(prisma, {
+    memberId: member.id,
+    memberUserId: member.user_id,
+    project,
+    roleInProject: member.role_in_project,
   });
 }
 

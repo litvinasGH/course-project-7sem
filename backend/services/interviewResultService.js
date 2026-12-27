@@ -5,6 +5,7 @@ const { assertProjectOwner } = require('../utils/authorization');
 const { isInterviewEvaluationPending, isInterviewFinalized } = require('../utils/interviewHelpers');
 const logger = require('../utils/logger');
 const { recordApplicationEvent } = require('./applicationHistoryService');
+const { notifyInterviewResult } = require('./notificationService');
 
 const resultInclude = {
   interview: {
@@ -145,6 +146,7 @@ async function createResult(interviewId, data, interviewer) {
           recommendation: data.recommendation,
         },
       }, tx);
+      await notifyInterviewResult(tx, { result: createdResult, updated: false });
 
       return createdResult;
     });
@@ -232,6 +234,7 @@ async function updateResult(interviewId, data, interviewer) {
         recommendation: data.recommendation,
       },
     }, tx);
+    await notifyInterviewResult(tx, { result: updatedResult, updated: true });
 
     return updatedResult;
   });

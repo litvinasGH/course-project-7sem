@@ -131,6 +131,15 @@ async function loginUser(data) {
     throw new AppError('Invalid email or password', 401);
   }
 
+  if (user.is_active === false) {
+    logger.warn('login_failed', {
+      user_id: user.user_id,
+      reason: 'account_blocked',
+    });
+
+    throw new AppError('Account is blocked', 403);
+  }
+
   if (!user.password_hash) {
     logger.warn('login_failed', {
       user_id: user.user_id,

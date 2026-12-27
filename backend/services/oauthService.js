@@ -775,6 +775,14 @@ async function completeCallback(mode, stateRecord, oauthProfile, sessionUser) {
   if (mode === 'login') {
     const { user, needsProfileSetup } = await findOrCreateOAuthLoginUser(oauthProfile);
 
+    if (user?.is_active === false) {
+      logger.warn('oauth_login_blocked', {
+        user_id: user.user_id,
+        provider: oauthProfile.provider,
+      });
+      throw new AppError('Account is blocked', 403);
+    }
+
     logger.action('oauth_login_success', {
       user_id: user.user_id,
       provider: oauthProfile.provider,

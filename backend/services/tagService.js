@@ -12,13 +12,14 @@ function normalizeTagName(name) {
 
 async function listTags() {
   const tags = await prisma.tag.findMany({
+    where: { is_active: true },
     orderBy: { display_name: 'asc' },
   });
 
   return tags.map(formatTag);
 }
 
-async function resolveTags(tagInput) {
+async function resolveTags(tagInput, options = {}) {
   const { tags, errors } = collectTagInput(tagInput);
 
   if (errors.length) {
@@ -46,8 +47,47 @@ async function resolveTags(tagInput) {
     },
   });
   const bySlug = new Map(stored.map((tag) => [tag.slug, tag]));
+  const allowInactiveSlugs = options.allowInactiveSlugs || new Set();
+  const inactiveErrors = [];
+  const result = [];
 
-  return slugs.map((slug) => bySlug.get(slug)).filter(Boolean);
+  for (const tag of tags) {
+    const record = bySlug.get(tag.slug);
+
+    if (!record) {
+      continue;
+    }
+
+    if (record.is_active === false && !allowInactiveSlugs.has(record.slug)) {
+      inactiveErrors.push(`tag "${record.display_name || record.name || record.slug}" is not available`);
+      continue;
+    }
+
+    result.push(record);
+  }
+
+  if (inactiveErrors.length) {
+    throw new AppError('Validation failed', 400, inactiveErrors);
+  }
+
+  return result;
+}
+
+async function getLinkedTagSlugs(delegate, entityField, entityId) {
+  if (!delegate || typeof delegate.findMany !== 'function') {
+    return new Set();
+  }
+
+  const links = await delegate.findMany({
+    where: { [entityField]: entityId },
+    include: { tag: true },
+  });
+
+  return new Set(
+    links
+      .map((link) => link.tag?.slug)
+      .filter(Boolean),
+  );
 }
 
 async function syncVacancyTags(vacancyId, tagInput) {
@@ -55,7 +95,12 @@ async function syncVacancyTags(vacancyId, tagInput) {
     return;
   }
 
-  const tags = await resolveTags(tagInput);
+  const allowInactiveSlugs = await getLinkedTagSlugs(
+    prisma.vacancyTag,
+    'vacancy_id',
+    vacancyId,
+  );
+  const tags = await resolveTags(tagInput, { allowInactiveSlugs });
 
   await prisma.vacancyTag.deleteMany({
     where: { vacancy_id: vacancyId },
@@ -79,7 +124,12 @@ async function syncProjectTags(projectId, tagInput) {
     return;
   }
 
-  const tags = await resolveTags(tagInput);
+  const allowInactiveSlugs = await getLinkedTagSlugs(
+    prisma.projectTag,
+    'project_id',
+    projectId,
+  );
+  const tags = await resolveTags(tagInput, { allowInactiveSlugs });
 
   await prisma.projectTag.deleteMany({
     where: { project_id: projectId },

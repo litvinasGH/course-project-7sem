@@ -41,6 +41,15 @@ const API_ERROR_KEYS = {
   'Password sign-in is not configured for this account': 'api.passwordSignInNotConfigured',
   'Password reset is not available for this account': 'api.passwordResetUnavailable',
   'Recent re-authentication is required': 'api.reauthRequired',
+  'Account is blocked': 'api.accountBlocked',
+  'Notification not found': 'api.notificationNotFound',
+  'You cannot block your own account': 'api.cannotBlockSelf',
+  'Cannot block the last active administrator': 'api.cannotBlockLastAdmin',
+  'Cannot demote the last active administrator': 'api.cannotDemoteLastAdmin',
+  'Tag with this name already exists': 'api.tagNameExists',
+  'Tag not found': 'api.tagNotFound',
+  'Project is not available': 'api.projectNotAvailable',
+  'Vacancy is not available': 'api.vacancyNotAvailable',
   'Invalid OAuth mode': 'api.oauthModeInvalid',
   'Invalid or expired OAuth state': 'api.oauthStateInvalid',
   'Invalid OAuth session': 'api.oauthSessionInvalid',
@@ -114,6 +123,7 @@ const VALIDATION_DETAIL_KEYS = {
   'role must be CANDIDATE, INTERVIEWER, or PROJECT_MANAGER': 'api.validation.roleInvalid',
   'title is required': 'api.validation.titleRequired',
   'status must be OPEN, CLOSED, or PAUSED': 'api.validation.vacancyStatusInvalid',
+  'status must be OPEN, CLOSED, PAUSED, or ARCHIVED': 'api.validation.vacancyStatusInvalid',
   'date must be a valid date string': 'api.validation.dateInvalid',
   'score must be an integer from 0 to 10': 'api.validation.scoreInvalid',
   'recommendation must be recommended, not_recommended, reserve, or additional_interview': 'api.validation.recommendationInvalid',
@@ -126,9 +136,25 @@ const VALIDATION_DETAIL_KEYS = {
   'search query must be at least 2 characters': 'api.validation.searchQueryMin',
   'role filter is invalid': 'api.validation.roleFilterInvalid',
   'tag name is required': 'api.validation.tagRequired',
+  'sort option is invalid': 'api.validation.sortInvalid',
+  'read filter is invalid': 'api.validation.readFilterInvalid',
+  'status filter is invalid': 'api.validation.statusFilterInvalid',
+  'moderation status filter is invalid': 'api.validation.moderationFilterInvalid',
+  'availability filter is invalid': 'api.validation.availabilityFilterInvalid',
+  'reason is too long': 'api.validation.reasonTooLong',
+  'is_active must be a boolean': 'api.validation.isActiveBoolean',
+  'role must be CANDIDATE, INTERVIEWER, PROJECT_MANAGER, or ADMIN': 'api.validation.adminRoleInvalid',
+  'status must be visible or hidden': 'api.validation.moderationStatusInvalid',
+  'action must be hide or restore': 'api.validation.actionInvalid',
+  'display_name cannot be empty': 'api.validation.displayNameRequired',
+  'display_name is too long': 'api.validation.displayNameTooLong',
+  'display_name is invalid': 'api.validation.displayNameInvalid',
+  'at least one field is required': 'api.validation.atLeastOneFieldRequired',
 };
 
 const POSITIVE_INTEGER_DETAIL = /^(.+) must be a positive integer$/;
+const TAG_INVALID_DETAIL = /^tag "(.+)" is invalid$/;
+const TAG_UNAVAILABLE_DETAIL = /^tag "(.+)" is not available$/;
 
 export function translateApiMessage(message, t) {
   if (!message || !t) {
@@ -138,10 +164,23 @@ export function translateApiMessage(message, t) {
   let key = API_ERROR_KEYS[message] || VALIDATION_DETAIL_KEYS[message];
 
   if (!key) {
-    const match = String(message).match(POSITIVE_INTEGER_DETAIL);
+    const value = String(message);
+    const integerMatch = value.match(POSITIVE_INTEGER_DETAIL);
 
-    if (match) {
-      return t('api.validation.positiveInteger', { field: match[1] });
+    if (integerMatch) {
+      return t('api.validation.positiveInteger', { field: integerMatch[1] });
+    }
+
+    const invalidTagMatch = value.match(TAG_INVALID_DETAIL);
+
+    if (invalidTagMatch) {
+      return t('api.validation.tagInvalid', { tag: invalidTagMatch[1] });
+    }
+
+    const unavailableTagMatch = value.match(TAG_UNAVAILABLE_DETAIL);
+
+    if (unavailableTagMatch) {
+      return t('api.validation.tagUnavailable', { tag: unavailableTagMatch[1] });
     }
 
     return message;

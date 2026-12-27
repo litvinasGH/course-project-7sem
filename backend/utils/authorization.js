@@ -49,7 +49,15 @@ function assertProjectCatalogAccess(user) {
   }
 }
 
+function isModerationHidden(entity) {
+  return String(entity?.moderation_status || '').toUpperCase() === 'HIDDEN';
+}
+
 function assertProjectReadable(project, user) {
+  if (isModerationHidden(project)) {
+    throw new AppError('Project is not available', 404);
+  }
+
   assertProjectCatalogAccess(user);
 
   if (user.role === 'PROJECT_MANAGER') {
@@ -58,10 +66,22 @@ function assertProjectReadable(project, user) {
 }
 
 function assertVacancyReadable(vacancy, user) {
+  if (isModerationHidden(vacancy) || isModerationHidden(vacancy?.project)) {
+    throw new AppError('Vacancy is not available', 404);
+  }
+
   assertProjectReadable(vacancy.project, user);
 }
 
 function assertVacancyManageable(vacancy, user) {
+  if (isModerationHidden(vacancy?.project)) {
+    throw new AppError('Project is not available', 404);
+  }
+
+  if (isModerationHidden(vacancy)) {
+    throw new AppError('Vacancy is not available', 404);
+  }
+
   assertProjectManager(user);
   assertProjectOwner(vacancy.project, user);
 }
@@ -75,4 +95,5 @@ module.exports = {
   assertProjectReadable,
   assertVacancyReadable,
   assertVacancyManageable,
+  isModerationHidden,
 };

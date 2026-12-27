@@ -3,5 +3,8 @@
 **/dist
 frontend-build
 backend/uploads
+backend/generated
+backend/.env
+.env
 course-project-7sem-mobile
 *.log

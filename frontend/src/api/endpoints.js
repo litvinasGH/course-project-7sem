@@ -40,6 +40,41 @@ export const tagApi = {
   list: () => api.get('/tags'),
 };
 
+export const notificationApi = {
+  list: (params) => api.get('/notifications', { params }),
+  unreadCount: () => api.get('/notifications/unread-count'),
+  markRead: (notificationId) => api.patch(`/notifications/${notificationId}/read`),
+  markAllRead: () => api.patch('/notifications/read-all'),
+  remove: (notificationId) => api.delete(`/notifications/${notificationId}`),
+};
+
+export const adminApi = {
+  overview: () => api.get('/admin/overview'),
+  users: (params) => api.get('/admin/users', { params }),
+  user: (userId) => api.get(`/admin/users/${userId}`),
+  userActivity: (userId) => api.get(`/admin/users/${userId}/activity`),
+  blockUser: (userId, reason) => api.post(
+    `/admin/users/${userId}/block`,
+    reason ? { reason } : {},
+  ),
+  unblockUser: (userId) => api.post(`/admin/users/${userId}/unblock`, {}),
+  updateUserRole: (userId, role) => api.patch(`/admin/users/${userId}/role`, { role }),
+  projects: (params) => api.get('/admin/projects', { params }),
+  project: (projectId) => api.get(`/admin/projects/${projectId}`),
+  moderateProject: (projectId, data) => api.patch(`/admin/projects/${projectId}/moderation`, data),
+  vacancies: (params) => api.get('/admin/vacancies', { params }),
+  vacancy: (vacancyId) => api.get(`/admin/vacancies/${vacancyId}`),
+  moderateVacancy: (vacancyId, data) => api.patch(`/admin/vacancies/${vacancyId}/moderation`, data),
+  tags: (params) => api.get('/admin/tags', { params }),
+  tag: (tagId) => api.get(`/admin/tags/${tagId}`),
+  createTag: (data) => api.post('/admin/tags', data),
+  updateTag: (tagId, data) => api.patch(`/admin/tags/${tagId}`, data),
+  setTagAvailability: (tagId, isActive) => api.patch(
+    `/admin/tags/${tagId}/availability`,
+    { is_active: isActive },
+  ),
+};
+
 export const projectApi = {
   list: (params) => api.get('/projects', { params }),
   get: (projectId) => api.get(`/projects/${projectId}`),

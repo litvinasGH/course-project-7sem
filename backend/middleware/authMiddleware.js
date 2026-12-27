@@ -15,7 +15,7 @@ async function resolveSessionUser(token) {
     where: { user_id: payload.user_id },
   });
 
-  if (!user) {
+  if (!user || user.is_active === false) {
     return null;
   }
 

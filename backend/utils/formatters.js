@@ -286,6 +286,83 @@ function formatInterviewResult(result, options = {}) {
   };
 }
 
+function formatNotification(notification) {
+  return {
+    notification_id: notification.notification_id,
+    type: notification.type,
+    title: notification.title,
+    message: notification.message,
+    link: notification.link || null,
+    data: notification.data || null,
+    read: Boolean(notification.read_at),
+    read_at: notification.read_at || null,
+    created_at: notification.created_at,
+  };
+}
+
+function formatModeration(entity) {
+  return {
+    moderation_status: formatEnum(entity.moderation_status || 'VISIBLE'),
+    moderation_reason: entity.moderation_reason || null,
+    moderated_at: entity.moderated_at || null,
+    moderated_by: entity.moderatedBy ? formatPublicUser(entity.moderatedBy) : null,
+  };
+}
+
+function formatAdminProject(project) {
+  const openVacancies = Array.isArray(project.vacancies) ? project.vacancies : [];
+
+  return {
+    ...formatProject(project),
+    open_vacancy_count: openVacancies.length,
+    vacancies_count: project._count?.vacancies ?? project.vacancies_count ?? openVacancies.length,
+    ...formatModeration(project),
+  };
+}
+
+function formatAdminVacancy(vacancy) {
+  return {
+    ...formatVacancy(vacancy),
+    applications_count: vacancy._count?.applications ?? vacancy.applications_count ?? 0,
+    ...formatModeration(vacancy),
+  };
+}
+
+function formatAdminUser(user) {
+  return {
+    user_id: user.user_id,
+    name: user.name,
+    email: user.email,
+    role: formatEnum(user.role),
+    avatar_url: user.avatar_url || null,
+    bio: user.bio || null,
+    github_username: user.github_username || null,
+    contacts: formatUserContacts(user),
+    email_verified: Boolean(user.email_verified),
+    onboarding_completed: Boolean(user.onboarding_completed),
+    is_active: user.is_active !== false,
+    blocked_at: user.blocked_at || null,
+    blocked_reason: user.blocked_reason || null,
+    created_at: user.created_at,
+    updated_at: user.updated_at,
+  };
+}
+
+function formatAdminTag(tag) {
+  const base = formatTag(tag);
+  const projectCount = tag._count?.projectTags ?? tag.project_count ?? 0;
+  const vacancyCount = tag._count?.vacancies ?? tag.vacancy_count ?? 0;
+
+  return {
+    ...base,
+    is_active: tag.is_active !== false,
+    usage_count: projectCount + vacancyCount,
+    project_count: projectCount,
+    vacancy_count: vacancyCount,
+    created_at: tag.created_at || null,
+  };
+}
+
 module.exports = {
   formatUser,
   formatUserSummary,
@@ -298,4 +375,9 @@ module.exports = {
   formatProjectMember,
   formatInterview,
   formatInterviewResult,
+  formatNotification,
+  formatAdminUser,
+  formatAdminTag,
+  formatAdminProject,
+  formatAdminVacancy,
 };

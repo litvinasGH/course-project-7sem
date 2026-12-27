@@ -12,14 +12,15 @@ services:
       - backend
 
   backend:
-    image: node:22
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     working_dir: /app
     volumes:
-      - ./backend:/app
       - uploads_data:/app/uploads
     env_file:
       - ./backend/.env
-    command: sh -c "npm install && npm run prisma:generate && npm run prisma:deploy && npm start"
+    command: sh -c "npm run prisma:deploy && npm start"
     depends_on:
       db:
         condition: service_healthy

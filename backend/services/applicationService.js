@@ -9,6 +9,11 @@ const {
 } = require('../utils/interviewHelpers');
 const { syncProjectMembers } = require('./projectMemberSyncService');
 const { notifyNewApplication, notifyApplicationDecision } = require('./emailNotificationService');
+const {
+  notifyApplicationSubmitted,
+  notifyApplicationDecision: createApplicationDecisionNotification,
+  notifyApplicationWithdrawn,
+} = require('./notificationService');
 const { recordApplicationEvent } = require('./applicationHistoryService');
 const { parseListQuery, buildPrismaOrderBy, buildPaginationMeta } = require('../utils/listQuery');
 const logger = require('../utils/logger');
@@ -81,6 +86,11 @@ async function applyToVacancy(vacancyId, user, contactData = {}) {
         type: 'application_submitted',
         toStatus: 'SUBMITTED',
       }, tx);
+      await notifyApplicationSubmitted(tx, {
+        application: created,
+        vacancy,
+        candidate: updatedUser,
+      });
       return created;
     });
 
@@ -221,6 +231,13 @@ async function makeDecision(applicationId, data, projectManager) {
         fromStatus: application.status,
         toStatus: 'ADDITIONAL_INTERVIEW_REQUIRED',
       }, tx);
+      await createApplicationDecisionNotification(tx, {
+        application: updated,
+        vacancy: updated.vacancy,
+        candidate: updated.user,
+        status: updated.status,
+        comment: updated.decision_comment,
+      });
       return updated;
     });
 
@@ -258,6 +275,13 @@ async function makeDecision(applicationId, data, projectManager) {
       toStatus: data.status,
       details: data.comment ? { comment: data.comment } : undefined,
     }, tx);
+    await createApplicationDecisionNotification(tx, {
+      application: updated,
+      vacancy: updated.vacancy,
+      candidate: updated.user,
+      status: updated.status,
+      comment: updated.decision_comment,
+    });
     return updated;
   });
 
@@ -294,7 +318,19 @@ async function makeDecision(applicationId, data, projectManager) {
 async function withdrawApplication(applicationId, user) {
   const application = await prisma.application.findUnique({
     where: { application_id: applicationId },
-    include: { interviews: true },
+    include: {
+      interviews: true,
+      user: true,
+      vacancy: {
+        include: {
+          project: {
+            include: {
+              owner: true,
+            },
+          },
+        },
+      },
+    },
   });
 
   if (!application) {
@@ -333,6 +369,11 @@ async function withdrawApplication(applicationId, user) {
       fromStatus: application.status,
       toStatus: 'WITHDRAWN',
     }, tx);
+    await notifyApplicationWithdrawn(tx, {
+      application,
+      vacancy: application.vacancy,
+      candidate: application.user || user,
+    });
   });
 
   const withdrawn = await prisma.application.findUnique({

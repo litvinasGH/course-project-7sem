@@ -14,7 +14,7 @@ const projectInclude = {
   owner: true,
   tags: { include: { tag: true } },
   vacancies: {
-    where: { status: 'OPEN' },
+    where: { status: 'OPEN', moderation_status: 'VISIBLE' },
     select: { vacancy_id: true },
   },
 };
@@ -24,8 +24,8 @@ async function getProjects(user, query = {}) {
 
   const filters = parseListQuery(query, { defaultSort: 'newest' });
   const where = user.role === 'PROJECT_MANAGER'
-    ? { owner_id: user.user_id }
-    : {};
+    ? { owner_id: user.user_id, moderation_status: 'VISIBLE' }
+    : { moderation_status: 'VISIBLE' };
 
   if (filters.q) {
     where.OR = [
@@ -41,7 +41,7 @@ async function getProjects(user, query = {}) {
         owner: true,
         tags: { include: { tag: true } },
         vacancies: {
-          where: { status: 'OPEN' },
+          where: { status: 'OPEN', moderation_status: 'VISIBLE' },
           select: { vacancy_id: true },
         },
       },

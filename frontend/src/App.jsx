@@ -14,6 +14,15 @@ import ApplicationsPage from './pages/ApplicationsPage.jsx';
 import InterviewsPage from './pages/InterviewsPage.jsx';
 import ProfilePage from './pages/ProfilePage.jsx';
 import PublicProfilePage from './pages/PublicProfilePage.jsx';
+import NotificationsPage from './pages/NotificationsPage.jsx';
+import AdminOverviewPage from './pages/admin/AdminOverviewPage.jsx';
+import AdminUsersPage from './pages/admin/AdminUsersPage.jsx';
+import AdminUserDetailsPage from './pages/admin/AdminUserDetailsPage.jsx';
+import AdminProjectsPage from './pages/admin/AdminProjectsPage.jsx';
+import AdminProjectDetailsPage from './pages/admin/AdminProjectDetailsPage.jsx';
+import AdminVacanciesPage from './pages/admin/AdminVacanciesPage.jsx';
+import AdminVacancyDetailsPage from './pages/admin/AdminVacancyDetailsPage.jsx';
+import AdminTagsPage from './pages/admin/AdminTagsPage.jsx';
 import ProfileSetupPage from './pages/ProfileSetupPage.jsx';
 import OAuthCallbackPage from './pages/OAuthCallbackPage.jsx';
 import VerifyEmailPage from './pages/VerifyEmailPage.jsx';
@@ -167,6 +176,86 @@ export default function App() {
           element={(
             <ProtectedRoute roles={['interviewer']}>
               <InterviewsPage />
+            </ProtectedRoute>
+          )}
+        />
+        <Route
+          path="/notifications"
+          element={(
+            <ProtectedRoute>
+              <NotificationsPage />
+            </ProtectedRoute>
+          )}
+        />
+        <Route
+          path="/admin"
+          element={(
+            <ProtectedRoute roles={['admin']}>
+              <Navigate to="/admin/overview" replace />
+            </ProtectedRoute>
+          )}
+        />
+        <Route
+          path="/admin/overview"
+          element={(
+            <ProtectedRoute roles={['admin']}>
+              <AdminOverviewPage />
+            </ProtectedRoute>
+          )}
+        />
+        <Route
+          path="/admin/users"
+          element={(
+            <ProtectedRoute roles={['admin']}>
+              <AdminUsersPage />
+            </ProtectedRoute>
+          )}
+        />
+        <Route
+          path="/admin/users/:id"
+          element={(
+            <ProtectedRoute roles={['admin']}>
+              <AdminUserDetailsPage />
+            </ProtectedRoute>
+          )}
+        />
+        <Route
+          path="/admin/projects"
+          element={(
+            <ProtectedRoute roles={['admin']}>
+              <AdminProjectsPage />
+            </ProtectedRoute>
+          )}
+        />
+        <Route
+          path="/admin/projects/:id"
+          element={(
+            <ProtectedRoute roles={['admin']}>
+              <AdminProjectDetailsPage />
+            </ProtectedRoute>
+          )}
+        />
+        <Route
+          path="/admin/vacancies"
+          element={(
+            <ProtectedRoute roles={['admin']}>
+              <AdminVacanciesPage />
+            </ProtectedRoute>
+          )}
+        />
+        <Route
+          path="/admin/vacancies/:id"
+          element={(
+            <ProtectedRoute roles={['admin']}>
+              <AdminVacancyDetailsPage />
+            </ProtectedRoute>
+          )}
+        />
+        <Route
+          path="/admin/tags"
+          element={(
+            <ProtectedRoute roles={['admin']}>
+              <AdminTagsPage />
             </ProtectedRoute>
           )}
         />

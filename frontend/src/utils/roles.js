@@ -16,6 +16,10 @@ export function isInterviewer(user) {
   return user?.role === 'interviewer';
 }
 
+export function isAdmin(user) {
+  return user?.role === 'admin';
+}
+
 export function ownsProject(user, project) {
   return Boolean(user?.user_id && project?.owner_id && user.user_id === project.owner_id);
 }
@@ -27,6 +31,10 @@ export function canBrowseProjects(user) {
 export function homePathForUser(user) {
   if (!user) {
     return '/login';
+  }
+
+  if (isAdmin(user)) {
+    return '/admin/overview';
   }
 
   if (isInterviewer(user)) {

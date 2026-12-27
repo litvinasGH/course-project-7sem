@@ -1,9 +1,15 @@
 const { normalizeOptionalContact } = require('./contacts');
 const { PASSWORD_MIN_LENGTH, PASSWORD_MIN_ERROR } = require('./passwordPolicy');
-const { collectTagInput } = require('./tags');
+const {
+  collectTagInput,
+  normalizeTagDisplayName,
+  normalizeTagSlug,
+  MAX_TAG_DISPLAY_LENGTH,
+} = require('./tags');
 const { parseListQuery, parsePagination } = require('./listQuery');
 
 const ROLES = new Set(['CANDIDATE', 'INTERVIEWER', 'PROJECT_MANAGER']);
+const ADMIN_PANEL_ROLES = new Set(['CANDIDATE', 'INTERVIEWER', 'PROJECT_MANAGER', 'ADMIN']);
 const VACANCY_STATUSES = new Set(['OPEN', 'CLOSED', 'PAUSED', 'ARCHIVED']);
 const INTERVIEW_RECOMMENDATIONS = new Set([
   'RECOMMENDED',
@@ -18,6 +24,12 @@ const ROLE_ALIASES = {
   project_manager: 'PROJECT_MANAGER',
   'project-manager': 'PROJECT_MANAGER',
   'project manager': 'PROJECT_MANAGER',
+};
+
+const ADMIN_ROLE_ALIASES = {
+  ...ROLE_ALIASES,
+  admin: 'ADMIN',
+  administrator: 'ADMIN',
 };
 
 function isNonEmptyString(value) {
@@ -83,6 +95,21 @@ function normalizeRole(role) {
   }
 
   return ROLE_ALIASES[value.toLowerCase()];
+}
+
+function normalizeAdminRole(role) {
+  const value = String(role || '').trim();
+  if (!value) {
+    return undefined;
+  }
+
+  const upperValue = value.toUpperCase();
+
+  if (ADMIN_PANEL_ROLES.has(upperValue)) {
+    return upperValue;
+  }
+
+  return ADMIN_ROLE_ALIASES[value.toLowerCase()];
 }
 
 function normalizeVacancyStatus(status) {
@@ -827,8 +854,409 @@ function validateTagBody(body) {
   };
 }
 
+function parseSortQuery(query, defaultSort = 'newest') {
+  const filters = parseListQuery(query, { defaultSort });
+  const errors = [...filters.paginationErrors];
+
+  if (filters.sortInvalid) {
+    errors.unshift('sort option is invalid');
+  }
+
+  return {
+    filters,
+    errors,
+  };
+}
+
+function validateNotificationListQuery(query) {
+  const { filters, errors } = parseSortQuery(query);
+  let status = 'all';
+  const rawStatus = query.status ?? query.read;
+
+  if (rawStatus !== undefined && rawStatus !== null && rawStatus !== '') {
+    const normalized = String(rawStatus).trim().toLowerCase();
+
+    if (['all', 'read', 'unread'].includes(normalized)) {
+      status = normalized;
+    } else if (normalized === 'true') {
+      status = 'read';
+    } else if (normalized === 'false') {
+      status = 'unread';
+    } else {
+      errors.push('read filter is invalid');
+    }
+  }
+
+  return {
+    errors,
+    value: {
+      limit: filters.limit,
+      offset: filters.offset,
+      status,
+    },
+  };
+}
+
+function validateNotificationParams(params) {
+  const result = parsePositiveInt(params.notificationId, 'notificationId');
+
+  return result.error
+    ? { errors: [result.error], value: {} }
+    : { errors: [], value: { notificationId: result.value } };
+}
+
+function validateAdminUserIdParams(params) {
+  const result = parsePositiveInt(params.userId, 'userId');
+
+  return result.error
+    ? { errors: [result.error], value: {} }
+    : { errors: [], value: { userId: result.value } };
+}
+
+function validateTagIdParams(params) {
+  const result = parsePositiveInt(params.tagId, 'tagId');
+
+  return result.error
+    ? { errors: [result.error], value: {} }
+    : { errors: [], value: { tagId: result.value } };
+}
+
+function validateAdminUserListQuery(query) {
+  const { filters, errors } = parseSortQuery(query);
+  let role;
+  const rawRole = query.role ? String(query.role).trim() : '';
+
+  if (rawRole) {
+    role = normalizeAdminRole(rawRole);
+    if (!role) {
+      errors.push('role filter is invalid');
+    }
+  }
+
+  let status = 'all';
+  const rawStatus = query.status ?? query.active ?? query.is_active;
+
+  if (rawStatus !== undefined && rawStatus !== null && rawStatus !== '') {
+    const normalized = String(rawStatus).trim().toLowerCase();
+
+    if (['all', 'active', 'blocked'].includes(normalized)) {
+      status = normalized;
+    } else if (['true', '1'].includes(normalized)) {
+      status = 'active';
+    } else if (['false', '0'].includes(normalized)) {
+      status = 'blocked';
+    } else {
+      errors.push('status filter is invalid');
+    }
+  }
+
+  return {
+    errors,
+    value: {
+      q: filters.q,
+      role,
+      status,
+      sort: filters.sort,
+      limit: filters.limit,
+      offset: filters.offset,
+    },
+  };
+}
+
+function validateAdminProjectListQuery(query) {
+  const { filters, errors } = parseSortQuery(query);
+  let moderationStatus = 'all';
+  const rawModeration = query.moderation_status ?? query.moderationStatus ?? query.visibility;
+
+  if (rawModeration !== undefined && rawModeration !== null && rawModeration !== '') {
+    const normalized = String(rawModeration).trim().toLowerCase();
+
+    if (['all', 'visible', 'hidden'].includes(normalized)) {
+      moderationStatus = normalized;
+    } else {
+      errors.push('moderation status filter is invalid');
+    }
+  }
+
+  return {
+    errors,
+    value: {
+      q: filters.q,
+      moderation_status: moderationStatus,
+      sort: filters.sort,
+      limit: filters.limit,
+      offset: filters.offset,
+    },
+  };
+}
+
+function validateAdminVacancyListQuery(query) {
+  const { filters, errors } = parseSortQuery(query);
+  let moderationStatus = 'all';
+  const rawModeration = query.moderation_status ?? query.moderationStatus ?? query.visibility;
+
+  if (rawModeration !== undefined && rawModeration !== null && rawModeration !== '') {
+    const normalized = String(rawModeration).trim().toLowerCase();
+
+    if (['all', 'visible', 'hidden'].includes(normalized)) {
+      moderationStatus = normalized;
+    } else {
+      errors.push('moderation status filter is invalid');
+    }
+  }
+
+  if (filters.projectIdInvalid) {
+    errors.push('project_id must be a positive integer');
+  }
+
+  let status;
+  if (filters.status) {
+    status = normalizeVacancyStatus(filters.status);
+    if (!status) {
+      errors.push('status must be OPEN, CLOSED, PAUSED, or ARCHIVED');
+    }
+  }
+
+  return {
+    errors,
+    value: {
+      q: filters.q,
+      moderation_status: moderationStatus,
+      status,
+      project_id: filters.projectId,
+      sort: filters.sort,
+      limit: filters.limit,
+      offset: filters.offset,
+    },
+  };
+}
+
+function validateAdminTagListQuery(query) {
+  const { filters, errors } = parseSortQuery(query);
+  let availability = 'all';
+  const rawAvailability = query.availability ?? query.is_active ?? query.active ?? query.status;
+
+  if (rawAvailability !== undefined && rawAvailability !== null && rawAvailability !== '') {
+    const normalized = String(rawAvailability).trim().toLowerCase();
+
+    if (['all', 'active', 'inactive'].includes(normalized)) {
+      availability = normalized;
+    } else if (['true', '1'].includes(normalized)) {
+      availability = 'active';
+    } else if (['false', '0'].includes(normalized)) {
+      availability = 'inactive';
+    } else {
+      errors.push('availability filter is invalid');
+    }
+  }
+
+  return {
+    errors,
+    value: {
+      q: filters.q,
+      availability,
+      sort: filters.sort,
+      limit: filters.limit,
+      offset: filters.offset,
+    },
+  };
+}
+
+function normalizeOptionalReason(body, errors) {
+  if (body?.reason === undefined || body?.reason === null) {
+    return null;
+  }
+
+  const reason = String(body.reason).trim();
+
+  if (reason.length > 500) {
+    errors.push('reason is too long');
+    return null;
+  }
+
+  return reason || null;
+}
+
+function validateAdminBlockBody(body) {
+  const errors = [];
+  const reason = normalizeOptionalReason(body, errors);
+
+  return {
+    errors,
+    value: { reason },
+  };
+}
+
+function validateAdminUserStatusBody(body) {
+  const errors = [];
+  let active;
+  const raw = body.is_active ?? body.active ?? body.status ?? body.blocked;
+
+  if (typeof raw === 'boolean') {
+    active = raw;
+  } else if (raw !== undefined && raw !== null && raw !== '') {
+    const normalized = String(raw).trim().toLowerCase();
+
+    if (['true', '1', 'active'].includes(normalized)) {
+      active = true;
+    } else if (['false', '0', 'blocked'].includes(normalized)) {
+      active = false;
+    }
+  }
+
+  if (typeof active !== 'boolean') {
+    errors.push('is_active must be a boolean');
+  }
+
+  return {
+    errors,
+    value: typeof active === 'boolean' ? { active } : {},
+  };
+}
+
+function validateAdminRoleUpdateBody(body) {
+  const errors = [];
+  const role = normalizeAdminRole(body.role);
+
+  if (!role) {
+    errors.push('role must be CANDIDATE, INTERVIEWER, PROJECT_MANAGER, or ADMIN');
+  }
+
+  return {
+    errors,
+    value: role ? { role } : {},
+  };
+}
+
+function validateAdminModerationBody(body) {
+  const errors = [];
+  const rawStatus = body.status ?? body.moderation_status ?? body.moderationStatus;
+  const rawAction = body.action;
+  let moderationStatus;
+
+  if (rawStatus !== undefined && rawStatus !== null && rawStatus !== '') {
+    const normalized = String(rawStatus).trim().toLowerCase();
+
+    if (['visible', 'restore', 'show'].includes(normalized)) {
+      moderationStatus = 'VISIBLE';
+    } else if (['hidden', 'hide'].includes(normalized)) {
+      moderationStatus = 'HIDDEN';
+    } else {
+      errors.push('status must be visible or hidden');
+    }
+  } else if (rawAction !== undefined && rawAction !== null && rawAction !== '') {
+    const normalized = String(rawAction).trim().toLowerCase();
+
+    if (['restore', 'show', 'visible'].includes(normalized)) {
+      moderationStatus = 'VISIBLE';
+    } else if (['hide', 'hidden'].includes(normalized)) {
+      moderationStatus = 'HIDDEN';
+    } else {
+      errors.push('action must be hide or restore');
+    }
+  } else {
+    errors.push('status must be visible or hidden');
+  }
+
+  const reason = normalizeOptionalReason(body, errors);
+
+  return {
+    errors,
+    value: moderationStatus ? { moderation_status: moderationStatus, reason } : {},
+  };
+}
+
+function validateAdminTagCreateBody(body) {
+  const errors = [];
+  const rawName = body.display_name ?? body.displayName ?? body.name;
+  const result = collectTagInput(rawName);
+
+  if (!result.tags.length) {
+    errors.push('tag name is required');
+  }
+
+  errors.push(...result.errors);
+  const tag = result.tags[0];
+
+  return {
+    errors,
+    value: tag ? { slug: tag.slug, display_name: tag.displayName } : {},
+  };
+}
+
+function parseBooleanField(value) {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+
+  if (value === 'true' || value === '1' || value === 1) {
+    return true;
+  }
+
+  if (value === 'false' || value === '0' || value === 0) {
+    return false;
+  }
+
+  return undefined;
+}
+
+function validateAdminTagUpdateBody(body) {
+  const errors = [];
+  const value = {};
+  const rawDisplayName = body.display_name ?? body.displayName;
+
+  if (rawDisplayName !== undefined) {
+    const displayName = normalizeTagDisplayName(rawDisplayName);
+
+    if (!displayName) {
+      errors.push('display_name cannot be empty');
+    } else if (displayName.length > MAX_TAG_DISPLAY_LENGTH) {
+      errors.push('display_name is too long');
+    } else if (!normalizeTagSlug(displayName)) {
+      errors.push('display_name is invalid');
+    } else {
+      value.display_name = displayName;
+    }
+  }
+
+  const rawActive = body.is_active ?? body.isActive ?? body.active;
+  if (rawActive !== undefined) {
+    const active = parseBooleanField(rawActive);
+
+    if (typeof active !== 'boolean') {
+      errors.push('is_active must be a boolean');
+    } else {
+      value.is_active = active;
+    }
+  }
+
+  if (!Object.keys(value).length && !errors.length) {
+    errors.push('at least one field is required');
+  }
+
+  return {
+    errors,
+    value,
+  };
+}
+
+function validateAdminTagAvailabilityBody(body) {
+  const errors = [];
+  const active = parseBooleanField(body.is_active ?? body.isActive ?? body.active);
+
+  if (typeof active !== 'boolean') {
+    errors.push('is_active must be a boolean');
+  }
+
+  return {
+    errors,
+    value: typeof active === 'boolean' ? { is_active: active } : {},
+  };
+}
+
 module.exports = {
   normalizeEmail,
+  normalizeRole,
   validateRegisterBody,
   validateLoginBody,
   validateProfileBody,
@@ -860,4 +1288,20 @@ module.exports = {
   validatePasswordChangeBody,
   validateReauthBody,
   validateTagBody,
+  normalizeAdminRole,
+  validateNotificationListQuery,
+  validateNotificationParams,
+  validateAdminUserIdParams,
+  validateTagIdParams,
+  validateAdminUserListQuery,
+  validateAdminProjectListQuery,
+  validateAdminVacancyListQuery,
+  validateAdminTagListQuery,
+  validateAdminBlockBody,
+  validateAdminUserStatusBody,
+  validateAdminRoleUpdateBody,
+  validateAdminModerationBody,
+  validateAdminTagCreateBody,
+  validateAdminTagUpdateBody,
+  validateAdminTagAvailabilityBody,
 };

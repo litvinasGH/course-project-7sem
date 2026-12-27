@@ -11,6 +11,7 @@ export default function ConfirmDialog({
   busy = false,
   onConfirm,
   onCancel,
+  children,
 }) {
   const { t } = useTranslation();
   const titleId = useId();
@@ -56,6 +57,7 @@ export default function ConfirmDialog({
       >
         <h2 id={titleId}>{title}</h2>
         <p id={descriptionId} className="muted">{description}</p>
+        {children ? <div className="confirm-dialog-content">{children}</div> : null}
         <div className="confirm-dialog-actions">
           <button
             ref={cancelRef}

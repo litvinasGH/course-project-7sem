@@ -41,7 +41,7 @@ process.on('exit', () => {
 // Tests stub delegates directly, so make sure the model containers exist.
 try {
   const prisma = require('../db');
-  for (const model of ['oAuthAccount', 'oAuthState', 'tag', 'applicationEvent']) {
+  for (const model of ['oAuthAccount', 'oAuthState', 'tag', 'applicationEvent', 'notification', 'adminActionLog']) {
     if (!prisma[model]) {
       prisma[model] = {};
     }

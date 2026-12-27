@@ -14,6 +14,12 @@ const {
   notifyInterviewAssigned,
   notifyInterviewScheduled,
 } = require('./emailNotificationService');
+const {
+  notifyInterviewAssigned: createInterviewAssignedNotification,
+  notifyInterviewScheduled: createInterviewScheduledNotification,
+  notifyInterviewCompleted: createInterviewCompletedNotification,
+  notifyInterviewCanceled: createInterviewCanceledNotification,
+} = require('./notificationService');
 const { parseListQuery, buildPrismaOrderBy, buildPaginationMeta } = require('../utils/listQuery');
 const { recordApplicationEvent } = require('./applicationHistoryService');
 const logger = require('../utils/logger');
@@ -139,6 +145,11 @@ async function assignInterviewer(applicationId, interviewerId, projectManager) {
         toStatus: 'INTERVIEW_ASSIGNED',
         details: { interview_id: created.interview_id, round_number: roundNumber },
       }, tx);
+      await createInterviewAssignedNotification(tx, {
+        interview: created,
+        application: created.application,
+        vacancy: created.application?.vacancy,
+      });
       return created;
     });
 
@@ -210,6 +221,9 @@ async function scheduleInterview(interviewId, date, interviewer) {
   ensureAssignedInterviewer(interview, interviewer);
   ensureInterviewCanBeChanged(interview);
 
+  const previousStatus = interview.status;
+  const previousDate = interview.date;
+
   const updatedInterview = await prisma.$transaction(async (tx) => {
     await tx.application.update({
       where: { application_id: interview.application_id },
@@ -232,6 +246,13 @@ async function scheduleInterview(interviewId, date, interviewer) {
       toStatus: 'INTERVIEW_SCHEDULED',
       details: { interview_id: interviewId, date: updated.date },
     }, tx);
+    await createInterviewScheduledNotification(tx, {
+      interview: updated,
+      application: updated.application,
+      vacancy: updated.application?.vacancy,
+      previousStatus,
+      previousDate,
+    });
     return updated;
   });
 
@@ -285,6 +306,11 @@ async function completeInterview(interviewId, interviewer) {
       toStatus: 'INTERVIEW_COMPLETED',
       details: { interview_id: interviewId, round_number: interview.round_number },
     }, tx);
+    await createInterviewCompletedNotification(tx, {
+      interview: updated,
+      application: updated.application,
+      vacancy: updated.application?.vacancy,
+    });
     return updated;
   });
 
@@ -352,6 +378,11 @@ async function cancelInterview(interviewId, user) {
       toStatus: nextStatus,
       details: { interview_id: interviewId, round_number: interview.round_number },
     }, tx);
+    await createInterviewCanceledNotification(tx, {
+      interview: updated,
+      application: updated.application,
+      vacancy: updated.application?.vacancy,
+    });
     return updated;
   });
 
