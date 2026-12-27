@@ -57,11 +57,16 @@ async function completeOnboarding(req, res) {
 }
 
 async function verifyEmail(req, res) {
-  const result = await authService.verifyEmail(req.body.token || req.query.token);
+  const token = req.body?.token || req.query?.token;
+
+  if (!token) {
+    throw new AppError('Verification token is required', 400);
+  }
+
+  const result = await authService.verifyEmail(token);
   establishSession(res, result.user);
   res.json(result);
 }
-
 async function resendVerification(req, res) {
   const result = await authService.resendVerificationEmail(req.body.email);
   res.json(result);
